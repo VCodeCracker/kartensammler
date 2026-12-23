@@ -192,4 +192,11 @@ dialog::backdrop{background:#0a0a0db3;animation:show .3s}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}.hero .card{transform:none}.shot i{display:none}}
 .own{padding:20px 0 26px}.own>p{margin:4px 0 6px}.own .li>b{color:var(--go)}
+
+/* Deckstärke */
+.power{border-top:1px solid var(--line);padding:22px 0 6px;display:grid;gap:14px}.power p,.power h3{margin:0}.bk{display:grid;grid-template-columns:auto 1fr;gap:16px;align-items:center}.bn{font:700 64px/.8 Grenze,Georgia,serif;color:var(--go);padding-bottom:8px}.bk p{margin-top:4px;color:var(--soft)}
+.lad{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(5,1fr);gap:5px}.lad li{height:8px;border-radius:8px;background:var(--line)}.lad .on{background:var(--go)}
+.power .why{list-style:none;margin:0;padding:0;display:grid;gap:10px;columns:auto}.power .why li{display:block;border:0;padding:0}.power .why span{display:block;color:var(--soft)}.power .why li span:last-child{color:var(--soft)}
+.power summary{cursor:pointer;font-weight:600;min-height:46px;display:flex;align-items:center;text-decoration:underline;text-underline-offset:4px;text-decoration-thickness:1px}
+.power dl{margin:0 0 16px;display:grid;gap:16px}.power dl>div{display:grid;grid-template-columns:1fr auto;gap:5px 12px}.power dt{font-weight:600}.power dd{margin:0}.power dl .prog,.power dl small{grid-column:1/-1}.power dl small{color:var(--soft)}.power details p+p{margin-top:12px}
 .home img{border-radius:20px;display:block;margin-bottom:14px}.home ol{margin:14px 0;padding-left:1.3em;display:grid;gap:10px}
