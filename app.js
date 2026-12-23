@@ -330,9 +330,16 @@ function picker(cb, q = '') {
 }
 function pickList() { const r = L.searchCards(db, $('#pq').value); $('#pr').innerHTML = r.map(c => `<button class="li" data-act="pc" data-v="${c.i}">${face(c, null)}<span><span class="t">${esc(c.name)} ${mc(c.mana)}</span><small>${esc(c.de || c.type)}</small></span><b>${c.prints.length === 1 ? '' : `${c.prints.length} Ausgaben`}</b></button>`).join('') || ($('#pq').value.length > 1 ? '<p class="none">Keine Karte gefunden.</p>' : ''); }
 let setTab = 'alle';
+// Fertige Decks direkt beim Set; das Hauptset zeigt auch die Decks seines Commander-Sets
+function setDecks(code) {
+  if (!solo) return '';
+  if (!shelf) { solo.decks().then(l => { shelf ??= l; const e = $('#sdecks'); if (e && sheet === 'set' + code) e.innerHTML = setDecks(code); }).catch(e => console.warn('Decks', e)); return ''; }
+  const n = setName(code) + ' Commander', l = shelf.map((d, i) => [d, i]).filter(([d]) => d.set === code || setName(d.set) === n);
+  return l.length ? `<section class="own"><h3>${l.length === 1 ? 'Fertiges Deck gekauft?' : 'Fertige Decks'}</h3><p class="soft">Tippe auf dein Deck und übernimm alle Karten auf einmal.</p>${l.map(([d, i]) => deckRow(d, i, 'Eintragen')).join('')}</section>` : '';
+}
 function setSheet(code, top) {
   const s = db.sets.get(code), own = ownedBySet().get(code) ?? new Set(), n = s.prints.length, ld = leadOf(s), l = s.prints.filter(p => setTab === 'alle' || own.has(L.normCn(p.cn)) === (setTab === 'habe')).sort((a, b) => (parseInt(a.cn) || 9e5) - (parseInt(b.cn) || 9e5) || a.cn.localeCompare(b.cn)); cur = null;
-  show(`${setSym(code)} ${esc(s.name)}`, `<div class="hw flat">${field(ld && Img.of(db.cards[ld.card], ld), 'data-tint="dialog"')}<p>${own.size ? `<b>${nf(own.size)}</b> von ${nf(n)} Karten` : `${cardsN(n)}, ${s.date > new Date().toLocaleDateString('sv') ? 'erscheint' : 'erschienen'} am ${dayDE(s.date)}`}</p>${own.size ? `<div class="prog"><i style="width:${own.size / n * 100}%"></i></div>` : ''}</div><div class="seg">${[['alle', 'Alle'], ['habe', 'Habe ich'], ['fehlt', 'Fehlen']].map(([v, t]) => `<button data-act="stab" data-set="${esc(code)}" data-v="${v}" aria-pressed="${setTab === v}">${t}</button>`).join('')}</div>
+  show(`${setSym(code)} ${esc(s.name)}`, `<div class="hw flat">${field(ld && Img.of(db.cards[ld.card], ld), 'data-tint="dialog"')}<p>${own.size ? `<b>${nf(own.size)}</b> von ${nf(n)} Karten` : `${cardsN(n)}, ${s.date > new Date().toLocaleDateString('sv') ? 'erscheint' : 'erschienen'} am ${dayDE(s.date)}`}</p>${own.size ? `<div class="prog"><i style="width:${own.size / n * 100}%"></i></div>` : ''}</div><div id="sdecks">${setDecks(code)}</div><div class="seg">${[['alle', 'Alle'], ['habe', 'Habe ich'], ['fehlt', 'Fehlen']].map(([v, t]) => `<button data-act="stab" data-set="${esc(code)}" data-v="${v}" aria-pressed="${setTab === v}">${t}</button>`).join('')}</div>
   <div class="wall">${l.map(p => { const c = db.cards[p.card], h = own.has(L.normCn(p.cn)); return `<button class="pocket ${h || !own.size ? '' : 'miss'}" data-act="peek" data-v="${p.i}" aria-label="${esc(c.name)}, Nr. ${esc(p.cn)}, ${h ? 'vorhanden' : 'fehlt'}">${face(c, p)}<span class="cap"><span>${esc(p.cn)}</span><b>${preisX(p, eurS)}</b></span></button>`; }).join('') || '<p class="none">Hier ist nichts.</p>'}</div>`, 'set' + code, { tint: 1, cls: 'full', top });
 }
 const exData = k => { const all = !$('#x-part')?.checked; return L.exportAs(db, L.filter(db, entries, all ? { ...F0, sort: 'name' } : S.f), k); };
@@ -443,6 +450,7 @@ async function loadReview() {
 // ---------- Gekaufte Decks auf einmal eintragen ----------
 let shelf = null; const DTYP = { 'Commander Deck': 'Commander', 'Brawl Deck': 'Brawl', 'Planeswalker Deck': 'Planeswalker-Deck', 'Challenger Deck': 'Challenger', 'Pioneer Challenger Deck': 'Pioneer Challenger', 'Starter Deck': 'Einsteigerdeck', 'Starter Kit': 'Starter Kit', 'Theme Deck': 'Themendeck', 'Intro Pack': 'Intro Pack', 'Event Deck': 'Event Deck', 'Modern Event Deck': 'Event Deck', 'Duel Deck': 'Duel Deck', 'Game Night Deck': 'Game Night', 'Clash Pack': 'Clash Pack', 'Premium Deck': 'Premium Deck', 'Planechase Deck': 'Planechase', 'Archenemy Deck': 'Archenemy', 'Advanced Deck': 'Advanced Deck', 'Duel Of The Planeswalkers Deck': 'Planeswalker-Duell', 'Guild Kit': 'Guild Kit' };
 const leadCard = d => d.cmd ? L.findCard(db, d.cmd.split(' + ')[0]) : null;
+const deckRow = (d, i, end) => { const c = leadCard(d); return `<button class="li" data-act="bdeck" data-v="${i}">${c ? face(c, null) : `<span class="card C"><span class="fb"><b>${esc(d.name)}</b></span></span>`}<span><span class="t">${esc(d.name)}</span><small>${setSym(d.set)} ${esc(setName(d.set))}</small></span><b>${end}</b></button>`; };
 async function boughtSheet(q = '') {
   show('Gekauftes Deck', `<p class="soft">Such dein Deck, dann landen alle Karten daraus auf einmal in deiner Sammlung.</p><input type="search" id="kq" placeholder="Deck, Commander oder Set" aria-label="Deck suchen" value="${esc(q)}" autocomplete="off" autocorrect="off"><div id="kr"><p class="soft">Decks werden geladen</p></div>`, 'kauf');
   try { shelf ??= await solo.decks(); } catch { shelf = null; const r = $('#kr'); if (r) r.innerHTML = '<div class="note bad"><p>Die Deckliste konnte nicht geladen werden. Prüf deine Internetverbindung.</p></div>'; return; }
@@ -451,11 +459,11 @@ async function boughtSheet(q = '') {
 function boughtList() {
   const r = $('#kr'); if (!r || !shelf) return; const q = L.norm($('#kq').value).split(' ').filter(Boolean), today = new Date().toLocaleDateString('sv');
   const hit = shelf.map((d, i) => [d, i]).filter(([d]) => q.length ? q.every(w => (d.hay ??= L.norm(`${d.name} ${d.cmd} ${leadCard(d)?.de ?? ''} ${setName(d.set)} ${d.set} ${DTYP[d.typ] ?? ''}`)).includes(w)) : d.typ === 'Commander Deck').slice(0, 60);
-  r.innerHTML = hit.map(([d, i]) => { const c = leadCard(d); return `<button class="li" data-act="bdeck" data-v="${i}">${c ? face(c, null) : `<span class="card C"><span class="fb"><b>${esc(d.name)}</b></span></span>`}<span><span class="t">${esc(d.name)}</span><small>${setSym(d.set)} ${esc(setName(d.set))}</small></span><b>${d.date > today ? 'bald' : d.date.slice(0, 4)}</b></button>`; }).join('') || '<p class="none">Kein Deck gefunden. Probier den englischen Namen von der Schachtel.</p>';
+  r.innerHTML = hit.map(([d, i]) => deckRow(d, i, d.date > today ? 'bald' : d.date.slice(0, 4))).join('') || '<p class="none">Kein Deck gefunden. Probier den englischen Namen von der Schachtel.</p>';
 }
 let bought = null;
 async function boughtDeck(i) {
-  const q = $('#kq')?.value ?? '', bk = () => boughtSheet(q), d = shelf[i]; let list;
+  const q = $('#kq')?.value ?? '', at = sheet.startsWith('set') ? sheet.slice(3) : '', bk = at ? (t => () => setSheet(at, t))(dlg.scrollTop) : () => boughtSheet(q), d = shelf[i]; let list;
   try { list = await solo.deckCards(d); } catch { return toast('Dieses Deck konnte nicht geladen werden. Prüf deine Internetverbindung.'); }
   const items = [], lost = []; for (const x of list) { const p = db.byPrint.get(x.set + '/' + L.normCn(x.cn)); if (p) items.push({ print: p, f: x.f && /[fe]/.test(p.fin) || !p.fin.includes('n'), q: x.q }); else lost.push(x); }
   const n = items.reduce((a, x) => a + x.q, 0), sum = items.reduce((a, x) => a + (L.price(x.print, x.f) ?? 0) * x.q, 0), c = leadCard(d), lead = items.find(x => c && x.print.card === c.i), again = decks.some(x => x.kauf === d.file); bought = { d, items, c };

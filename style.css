@@ -191,4 +191,5 @@ dialog::backdrop{background:#0a0a0db3;animation:show .3s}
  #toast{bottom:28px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}.hero .card{transform:none}.shot i{display:none}}
+.own{padding:20px 0 26px}.own>p{margin:4px 0 6px}.own .li>b{color:var(--go)}
 .home img{border-radius:20px;display:block;margin-bottom:14px}.home ol{margin:14px 0;padding-left:1.3em;display:grid;gap:10px}
