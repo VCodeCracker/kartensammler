@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8">
+<title>Kartensammler</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https://cards.scryfall.io; connect-src 'self' data: blob: https://api.scryfall.com https://cards.scryfall.io; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-180.png"><link rel="icon" href="icon-192.png">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f4f4f6" media="(prefers-color-scheme:light)"><meta name="theme-color" content="#16171b" media="(prefers-color-scheme:dark)">
+<meta name="apple-mobile-web-app-title" content="Kartensammler">
+<link rel="stylesheet" href="fonts/mana.css"><link rel="stylesheet" href="fonts/keyrune.css">
+<link rel="stylesheet" href="style.css"></head>
+<body>
+<nav aria-label="Bereiche">
+  <a class="mark" href="#sammlung" data-act="go" data-v="sammlung">Kartensammler</a>
+  <button id="nav-sammlung" data-act="go" data-v="sammlung"><svg viewBox="0 0 24 24"><rect x="3.5" y="6.5" width="10" height="14" rx="1.6"/><path d="M8 3.6l10.2 1.8a1.4 1.4 0 0 1 1.1 1.6l-2 11.2"/></svg><span>Sammlung</span></button>
+  <button id="nav-sets" data-act="go" data-v="sets"><svg viewBox="0 0 24 24"><path d="M5 6.5h14v14H5zM5 6.5l1.5-3h11l1.5 3M9 13.5l2.2 2.2 4-4.4"/></svg><span>Sets</span></button>
+  <button id="nav-decks" data-act="go" data-v="decks"><svg viewBox="0 0 24 24"><path d="M4 9.5h16v11H4zM6 6.5h12M8 3.5h8"/></svg><span>Decks</span></button>
+  <button id="nav-export" data-act="go" data-v="export"><svg viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4M5 13v6a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-6"/></svg><span>Export</span></button>
+  <button id="nav-scannen" class="main" data-act="go" data-v="scannen"><svg viewBox="0 0 24 24"><path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.500A1.500 1.500 0 0 1 20 5.500V8M20 16v2.500a1.500 1.500 0 0 1-1.500 1.500H16M8 20H5.500A1.500 1.500 0 0 1 4 18.500V16"/><rect x="8.500" y="7" width="7" height="10" rx="1"/></svg><span>Scannen</span></button>
+</nav>
+<main id="main"><p class="boot">Kartensammler wird geöffnet …</p></main>
+<dialog id="dlg"></dialog>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<input type="file" id="photo" accept="image/*" multiple hidden>
+<input type="file" id="cam" accept="image/*" capture="environment" hidden>
+<script src="logic.js"></script>
+<script src="solo.js"></script>
+<script src="images.js"></script>
+<script src="decks.js"></script>
+<script src="app.js"></script>
+</body></html>

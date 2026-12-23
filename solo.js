@@ -1,0 +1,133 @@
+// Eigenständige Fassung: ersetzt alles, was in Claude der Dienst übernimmt. Sammlung liegt auf dem Gerät (IndexedDB),
+// Preise, neue Karten und Bilder kommen direkt von Scryfall, die Fotoerkennung läuft im Worker (worker.js).
+window.Solo = (() => {
+  const API = 'https://api.scryfall.com', L = Logic, wait = ms => new Promise(r => setTimeout(r, ms));
+  // ---------- Speicher ----------
+  const open = new Promise((ok, no) => { const r = indexedDB.open('kartensammler', 1); r.onupgradeneeded = () => { for (const s of ['sets', 'decks', 'bilder', 'intern']) r.result.createObjectStore(s); }; r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+  const tx = async (s, mode, f) => { const d = await open; return new Promise((ok, no) => { const t = d.transaction(s, mode), r = f(t.objectStore(s)); t.oncomplete = () => ok(r?.result); t.onerror = t.onabort = () => no(t.error?.name === 'QuotaExceededError' ? { code: 'quota_exceeded' } : t.error); }); };
+  const get = (s, k) => tx(s, 'readonly', o => o.get(k)), put = (s, k, v) => tx(s, 'readwrite', o => o.put(v, k)), del = (s, k) => tx(s, 'readwrite', o => o.delete(k));
+  const all = async s => { const [k, v] = await Promise.all([tx(s, 'readonly', o => o.getAllKeys()), tx(s, 'readonly', o => o.getAll())]); return k.map((id, i) => [id, v[i]]); };
+  const subs = { sets: [], decks: [] }, plain = v => v && typeof v === 'object' && !Array.isArray(v);
+  const merge = (a, b) => { const o = { ...a }; for (const k in b) o[k] = plain(b[k]) ? merge(o[k] ?? {}, b[k]) : b[k]; return o; };
+  const fire = async c => { const docs = (await all(c)).map(([id, d]) => ({ id, data: () => d })); subs[c].forEach(f => f({ docs, metadata: { fromCache: false } })); };
+  // u = Zeitpunkt der letzten Änderung je Karte, damit sich PC und iPhone beim Zusammenführen nicht überschreiben
+  const stamp = (c, d) => { if (c === 'sets') for (const e of Object.values(d.cards ?? {})) e.u = Date.now(); return d; };
+  const db = {
+    doc: p => { const [c, i] = p.split('/'); return {
+      get: async () => { const d = await get(c, i); return { exists: !!d, data: () => d }; },
+      set: async d => { await put(c, i, stamp(c, structuredClone(d))); await fire(c); },
+      update: async d => { const n = stamp(c, structuredClone(d)); await tx(c, 'readwrite', o => { const r = o.get(i); r.onsuccess = () => o.put(merge(r.result ?? {}, n), i); }); await fire(c); },
+      delete: async () => { await del(c, i); await fire(c); } }; },
+    collection: c => ({ onSnapshot: (f, bad) => { subs[c].push(f); fire(c).catch(bad); } })
+  };
+  const urls = new Map();
+  const assets = { upload: async blob => { const id = 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); await put('bilder', id, blob); urls.set(id, URL.createObjectURL(blob)); return { id }; } };
+  const photo = id => urls.get(id) ?? '';
+  const photos = (async () => { for (const [id, b] of await all('bilder')) urls.set(id, URL.createObjectURL(b)); })().catch(() => {});
+  async function save(name, data, type = 'text/plain') {
+    const f = new File([data], name, { type });
+    if (/iPhone|iPad/.test(navigator.userAgent) && navigator.canShare?.({ files: [f] })) { try { return await navigator.share({ files: [f] }); } catch (e) { throw { code: e.name === 'AbortError' ? 'declined' : 'fail' }; } }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
+  window.claude = { use: async n => (await photos, { db, assets, downloads: { save: o => save(o.filename, o.data) } })[n] ?? null };
+  navigator.storage?.persist?.().catch(() => {});
+
+  // ---------- Sicherung ----------
+  async function backup() { const o = { app: 'kartensammler', v: 1, am: new Date().toISOString(), sets: Object.fromEntries(await all('sets')), decks: Object.fromEntries(await all('decks')) }; await save(`kartensammler-${o.am.slice(0, 10)}.json`, JSON.stringify(o), 'application/json'); }
+  const okCard = e => plain(e) && typeof e.c === 'string' && typeof e.n === 'string' && Number.isFinite(e.q);
+  // Nimmt eine Sicherung dieser App oder die Tabelle aus dem Export der Claude-Fassung. Je Karte gewinnt der neuere Stand.
+  async function restore(file, data) {
+    const t = (await file.text()).replace(/^\ufeff/, ''); let n = 0;
+    if (t.trimStart().startsWith('{')) {
+      const o = JSON.parse(t); if (o.app !== 'kartensammler' || !plain(o.sets)) throw Error('fremd');
+      for (const [s, d] of Object.entries(o.sets)) { if (!/^[a-z0-9_]{2,8}$/.test(s)) continue; const cur = await get('sets', s) ?? { cards: {} }; let ch = false;
+        for (const [k, e] of Object.entries(d?.cards ?? {})) { if (!/^[\w★†-]+_[nf]_[a-z]{2,3}$/.test(k) || !okCard(e)) continue; const { a, ...x } = e; if (!cur.cards[k] || (x.u ?? 0) > (cur.cards[k].u ?? 0)) { cur.cards[k] = { ...x, ...(cur.cards[k]?.a ? { a: cur.cards[k].a } : {}) }; ch = true; n++; } }
+        if (ch) await put('sets', s, cur); }
+      for (const [i, d] of Object.entries(plain(o.decks) ? o.decks : {})) if (/^d\w+$/.test(i) && Array.isArray(d?.cards) && !await get('decks', i)) await put('decks', i, d);
+    } else {
+      const sep = t.split('\n')[0].includes(';') ? ';' : ',', rows = t.split(/\r?\n/).filter(Boolean).map(l => [...l.matchAll(new RegExp(`(?:^|${sep})(?:"((?:[^"]|"")*)"|([^${sep}]*))`, 'g'))].map(m => (m[1]?.replace(/""/g, '"') ?? m[2] ?? '').trim()));
+      const h = rows.shift(), at = (...ns) => h.findIndex(x => ns.includes(x)), [iq, is, ic, il, iF, ik] = [at('Anzahl', 'Count'), at('Set', 'Edition'), at('Nummer', 'Collector Number'), at('Sprache', 'Language'), at('Foil'), at('Zustand', 'Condition')];
+      if (iq < 0 || is < 0 || ic < 0) throw Error('fremd');
+      const inv = (o, v, d) => o[v] ? v : Object.keys(o).find(k => o[k] === v) ?? d, set = {};
+      for (const r of rows) { const p = data.byPrint.get(r[is].toLowerCase() + '/' + L.normCn(r[ic])), q = Math.round(+r[iq]); if (!p || !(q > 0)) continue; const f = /^(ja|foil|etched)$/i.test(r[iF] ?? '') ? 1 : 0, l = inv(L.LANG, r[il], 'en'), k = `${p.cn.replace(/[^\w★†-]/g, '')}_${f ? 'f' : 'n'}_${l}`;
+        const e = ((set[p.set] ??= {})[k] ??= { c: p.cn, n: data.cards[p.card].name, f, l, k: inv(L.COND, r[ik], 'NM'), q: 0, t: Date.now(), u: Date.now() }); e.q += q; n++; }
+      for (const [s, c] of Object.entries(set)) { const cur = await get('sets', s) ?? { cards: {} }; for (const [k, e] of Object.entries(c)) cur.cards[k] = { ...cur.cards[k], ...e }; await put('sets', s, cur); }
+    }
+    await fire('sets'); await fire('decks'); return n;
+  }
+
+  // ---------- Kartendaten: mitgelieferte Tabellen plus alles, was seitdem dazukam ----------
+  // neu.p: {"set/nr": [Name, Seltenheit, eur, eurf, Ausführungen, Bildkennung]}, neu.c: {Name: Zeile ohne Text}, neu.t: {Name: Text}, neu.s: {Kürzel: Zeile}
+  let neu = { p: {}, c: {}, t: {}, s: {}, stand: '' }, ids = null, base = 0, extra = [], grp = null, names = null;
+  async function tables(c, p, s) {
+    neu = await get('intern', 'neu').catch(() => null) ?? neu; [ids, grp] = await Promise.all([fetch('data/ids.bin').then(r => r.arrayBuffer()).then(b => new Uint8Array(b)), fetch('data/gruppen.bin').then(r => r.arrayBuffer()).then(b => new Uint16Array(b))]);
+    const C = c.trimEnd().split('\n'), P = p.trimEnd().split('\n'), S = s.trimEnd().split('\n'); base = P.length - 1; extra = []; names = new Map(C.slice(1).map((l, i) => [l.slice(0, l.indexOf('\t')), i]));
+    for (const [n, r] of Object.entries(neu.c)) if (names.has(n)) C[names.get(n) + 1] = r; else { names.set(n, C.length - 1); C.push(r); }
+    const at = new Map(P.slice(1).map((l, i) => { const x = l.split('\t'); return [x[1] + '/' + x[2], i]; }));
+    for (const [k, v] of Object.entries(neu.p)) { const i = names.get(v[0]), j = k.indexOf('/'); if (i == null) continue; const l = [i, k.slice(0, j), k.slice(j + 1), v[1], v[2], v[3], v[4]].join('\t'); if (at.has(k)) P[at.get(k) + 1] = l; else { extra.push(v[5]); P.push(l); } }
+    const si = new Map(S.map((l, i) => [l.slice(0, l.indexOf('\t')), i])); for (const [k, r] of Object.entries(neu.s)) si.has(k) ? S[si.get(k)] = r : S.push(r);
+    return [C.join('\n'), P.join('\n'), S.join('\n')];
+  }
+  const texts = t => { const T = t.trimEnd().split('\n'); for (const [n, x] of Object.entries(neu.t)) T[names.get(n) + 1] = x; for (let i = 0; i < T.length; i++) T[i] ??= '-'; return T.join('\n'); };
+  const hex = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
+  const idOf = i => { if (i >= base) return extra[i - base] ?? null; const b = ids?.subarray(i * 16, i * 16 + 16); if (!b || !b.some(x => x)) return null; const h = Array.from(b, x => hex[x]).join(''); return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`; };
+  const img = (id, size) => `https://cards.scryfall.io/${size}/front/${id[0]}/${id[1]}/${id}.jpg`;
+
+  // ---------- Aktualisieren ----------
+  let last = 0; const api = async (u, o) => { for (let i = 0; ; i++) { await wait(Math.max(0, last + 120 - Date.now())); last = Date.now(); const r = await fetch(u.startsWith('http') ? u : API + u, o); if (r.ok) return r.json(); if (r.status === 404) return null; if (i > 2) throw Error('Scryfall ' + r.status); await wait(r.status === 429 ? 30000 : 1500 * (i + 1)); } };
+  const cl = s => String(s ?? '').replace(/[\t\r\n]+/g, ' ¶ ').trim(), ord = a => [...'WUBRG'].filter(x => a.includes(x)).join('');
+  const SKIP = new Set(['token', 'double_faced_token', 'emblem', 'art_series', 'planar', 'scheme', 'vanguard']), FM = { commander: 'c', standard: 's', pioneer: 'p', modern: 'm', legacy: 'l', vintage: 'v', pauper: 'u' };
+  function eat(c, data) { // eine Scryfall-Karte, gleiche Regeln wie build_data.py
+    if (SKIP.has(c.layout) || c.digital || ['token', 'memorabilia', 'minigame'].includes(c.set_type) || (c.lang !== 'en' && !data.byPrint.has(c.set + '/' + L.normCn(c.collector_number)))) return null;
+    const fs = c.card_faces ?? [], j = k => c[k] ?? fs.map(f => f[k] ?? '').join(' // '), name = cl(c.layout === 'reversible_card' ? c.name.split(' // ')[0] : c.name), k = c.set + '/' + c.collector_number, isNew = !data.byPrint.has(c.set + '/' + L.normCn(c.collector_number));
+    if (!names.has(name) || neu.c[name]) { const col = c.colors ?? [...new Set(fs.flatMap(f => f.colors ?? []))]; neu.c[name] = [name, neu.c[name]?.split('\t')[1] ?? '', cl(j('mana_cost').replace(/^( \/\/ )+|( \/\/ )+$/g, '')), c.cmc ?? fs[0]?.cmc ?? 0, cl(j('type_line')), ord(col), ord(c.color_identity ?? []), Object.entries(FM).filter(([f]) => ['legal', 'restricted'].includes(c.legalities?.[f])).map(x => x[1]).join(''), c.edhrec_rank ?? ''].join('\t'); neu.t[name] = cl(j('oracle_text')) || '-'; }
+    neu.p[k] = [name, c.rarity[0], c.prices?.eur ?? '', c.prices?.eur_foil ?? '', (c.finishes ?? []).map(f => f[0]).join(''), c.id];
+    if (!data.sets.get(c.set)) neu.s[c.set] = [c.set, cl(c.set_name), neu.s[c.set] && neu.s[c.set].split('\t')[2] < c.released_at ? neu.s[c.set].split('\t')[2] : c.released_at, c.set_type, 0].join('\t');
+    return isNew && c.image_status !== 'missing' && c.image_status !== 'placeholder' ? [k, c.id] : null;
+  }
+  const FRISCH = 20 * 36e5;
+  const due = stand => navigator.onLine !== false && Date.now() - Math.max(+new Date(neu.stand || 0), +new Date(stand || 0)) > FRISCH;
+  async function update(data, stand, owned, note = () => {}) {
+    const since = new Date(Math.min(Date.now(), +new Date(neu.stand || stand)) - 45 * 864e5).toISOString().slice(0, 10), fresh = [];
+    let u = `/cards/search?q=${encodeURIComponent(`date>=${since} game:paper`)}&unique=prints&order=released&include_extras=true&include_variations=true`, n = 0;
+    while (u) { const r = await api(u); if (!r) break; for (const c of r.data) { const x = eat(c, data); if (x) fresh.push(x); } n += r.data.length; note(Math.min(.8, n / r.total_cards * .8)); u = r.has_more ? r.next_page : null; }
+    const own = [...new Map(owned.map(e => [e.set + '/' + e.c, { set: e.set, collector_number: e.c }])).values()];
+    for (let i = 0; i < own.length; i += 75) { const r = await api('/cards/collection', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ identifiers: own.slice(i, i + 75) }) }); for (const c of r?.data ?? []) eat(c, data); note(.8 + .15 * (i + 75) / own.length); }
+    neu.stand = new Date().toISOString(); await put('intern', 'neu', neu); learn(fresh).catch(e => console.warn('Lernen', e)); return fresh.length;
+  }
+
+  // ---------- Fotoerkennung ----------
+  let w = null, seq = 0; const jobs = new Map(), gone = e => { for (const j of jobs.values()) j.no(e); jobs.clear(); w?.terminate(); w = null; };
+  const ask = (m, tr = [], note) => new Promise((ok, no) => { w ??= Object.assign(new Worker('worker.js'), { onmessage: e => { const j = jobs.get(e.data.id); if (e.data.note) return j?.note?.(e.data.note); jobs.delete(e.data.id); e.data.err ? j?.no(Error(e.data.err)) : j?.ok(e.data.res); }, onerror: e => gone(Error(e.message || 'Worker')) }); const id = ++seq; jobs.set(id, { ok, no, note }); w.postMessage({ ...m, id }, tr); });
+  let mem = null; const memory = async () => mem ??= await get('intern', 'merkmale') ?? {};
+  async function learn(list) { const m = await memory(), todo = list.filter(([k]) => !m[k]).slice(0, 3000); for (let i = 0; i < todo.length; i += 40) { const part = todo.slice(i, i + 40), r = await ask({ op: 'lernen', urls: part.map(x => img(x[1], 'small')) }); part.forEach(([k], n) => { if (r[n]) m[k] = r[n]; }); await put('intern', 'merkmale', m); } }
+  let byGrp = null, forDb = null;
+  const PLAIN = new Set(['expansion', 'core', 'commander', 'masters', 'draft_innovation']);
+  async function scan(bmp, data, signal, note) {
+    if (forDb !== data) { byGrp = new Map(); grp.forEach((g, i) => { if (g !== 65535 && data.prints[i]) (byGrp.get(g) ?? byGrp.set(g, []).get(g)).push(data.prints[i]); }); forDb = data; }
+    const m = await memory(), keys = Object.keys(m), k = Math.min(1, 2800 / Math.max(bmp.width, bmp.height)), W = Math.round(bmp.width * k), H = Math.round(bmp.height * k), c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(bmp, 0, 0, W, H); const d = g.getImageData(0, 0, W, H);
+    const stop = () => gone({ code: 'cancelled' }); signal?.addEventListener('abort', stop); if (signal?.aborted) throw { code: 'cancelled' };
+    try {
+      const hits = await ask({ op: 'finden', w: W, h: H, buf: d.data.buffer, extra: keys.map(x => m[x]) }, [d.data.buffer], note), N = Math.max(...byGrp.keys()) + 1, out = [];
+      const pr = t => t >= hits.basis ? [data.byPrint.get(keys[t - hits.basis].replace(/\/(.*)$/, (_, n) => '/' + L.normCn(n)))].filter(Boolean) : byGrp.get(t) ?? [];
+      for (const [i, h] of hits.list.entries()) {
+        const s = h.top[0][0], first = pr(h.top[0][1])[0]; if (!first) continue; const card = data.cards[first.card];
+        const today = new Date().toLocaleDateString('sv'), rank = p => { const x = data.sets.get(p.set); return (x && x.date <= today ? 4 : 0) + (PLAIN.has(x?.type) ? 2 : 0); };
+        const cand = [...new Set(h.top.filter(t => t[0] > s - .05).flatMap(t => pr(t[1])).filter(p => p.card === first.card))].sort((a, b) => rank(b) - rank(a) || (data.sets.get(b.set)?.date ?? '').localeCompare(data.sets.get(a.set)?.date ?? ''));
+        let p = cand[0], sure = cand.length === 1;
+        if (!sure) { const l = cand.slice(0, 14).map(x => [x, idOf(x.i)]).filter(x => x[1]); const r = await ask({ op: 'vergleich', i, urls: l.map(x => img(x[1], 'normal')) }).catch(e => { if (e?.code) throw e; return null; }); if (r) { const o = r.map((v, j) => [v, l[j][0]]).sort((a, b) => b[0] - a[0]); if (o[0][0] > .45) { if (o[0][0] - (o[1]?.[0] ?? 0) > .03) p = o[0][1]; sure = o[0][0] - (o[1]?.[0] ?? 0) > .1 && cand.length <= 14; } } }
+        const blob = await new Promise(ok => { const c = document.createElement('canvas'); c.width = 378; c.height = 528; c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(h.card), 378, 528), 0, 0); c.toBlob(ok, 'image/jpeg', .88); });
+        out.push({ print: p, card, blob, why: s < .78 ? 'Karte nicht sicher erkannt' : sure ? '' : 'Ausgabe bitte prüfen', y: h.q.reduce((a, x) => a + x[1], 0) / 4 / H, x: h.q[0][0] / W });
+      }
+      return out.sort((a, b) => Math.abs(a.y - b.y) > .08 ? a.y - b.y : a.x - b.x);
+    } finally { signal?.removeEventListener('abort', stop); }
+  }
+  // ---------- iPhone: offline bereithalten und zum Home-Bildschirm führen ----------
+  if (location.protocol.startsWith('http')) navigator.serviceWorker?.register('sw.js').catch(e => console.warn('Offline', e));
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (ios && !navigator.standalone && !matchMedia('(display-mode: standalone)').matches && location.hostname !== 'localhost' || /[?&]anleitung/.test(location.search)) {
+    const d = document.createElement('dialog'); d.className = 'home'; d.innerHTML = `<div class="hd"><h2>Als App ablegen</h2></div><div class="d"><img src="icon-180.png" alt="" width="84" height="84"><p>Leg den Kartensammler auf deinen Home-Bildschirm. Dann startet er im Vollbild und ohne Browser.</p><ol><li>Tippe in Safari auf <b>Teilen</b>. Fehlt das Zeichen, tippe zuerst auf die drei Punkte.</li><li>Wähle <b>Zum Home-Bildschirm</b>.</li><li>Lass <b>Als Web-App öffnen</b> an und tippe auf <b>Hinzufügen</b>.</li></ol><p class="soft">Trag deine Karten erst dort ein. Safari und die App auf dem Home-Bildschirm speichern getrennt.</p><button class="btn">Nur ansehen</button></div>`;
+    d.querySelector('button').onclick = () => d.remove(); document.body.append(d); d.showModal(); d.querySelector('button').blur();
+  }
+  return { tables, texts, idOf, img, photo, backup, restore, update, due, scan, stand: s => [neu.stand, s].sort().pop() };
+})();
