@@ -20,10 +20,12 @@ window.Solo = (() => {
       delete: async () => { await del(c, i); await fire(c); } }; },
     collection: c => ({ onSnapshot: (f, bad) => { subs[c].push(f); fire(c).catch(bad); } })
   };
+  // Bilder liegen als reine Bytes im Speicher, weil Safari Blobs dort nicht immer annimmt; ältere Einträge sind noch Blobs
+  const asBlob = b => b instanceof Blob ? b : new Blob([b], { type: 'image/jpeg' });
   const urls = new Map();
-  const assets = { upload: async blob => { const id = 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); await put('bilder', id, blob); urls.set(id, URL.createObjectURL(blob)); return { id }; } };
+  const assets = { upload: async blob => { const id = 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); await put('bilder', id, await blob.arrayBuffer()); urls.set(id, URL.createObjectURL(blob)); return { id }; } };
   const photo = id => urls.get(id) ?? '';
-  const photos = (async () => { for (const [id, b] of await all('bilder')) urls.set(id, URL.createObjectURL(b)); })().catch(() => {});
+  const photos = (async () => { for (const [id, b] of await all('bilder')) urls.set(id, URL.createObjectURL(asBlob(b))); })().catch(() => {});
   async function save(name, data, type = 'text/plain') {
     const f = new File([data], name, { type });
     if (/iPhone|iPad/.test(navigator.userAgent) && navigator.canShare?.({ files: [f] })) { try { return await navigator.share({ files: [f] }); } catch (e) { throw { code: e.name === 'AbortError' ? 'declined' : 'fail' }; } }
@@ -99,28 +101,54 @@ window.Solo = (() => {
   // ---------- Fotoerkennung ----------
   let w = null, seq = 0; const jobs = new Map(), gone = e => { for (const j of jobs.values()) j.no(e); jobs.clear(); w?.terminate(); w = null; };
   const ask = (m, tr = [], note) => new Promise((ok, no) => { w ??= Object.assign(new Worker('worker.js'), { onmessage: e => { const j = jobs.get(e.data.id); if (e.data.note) return j?.note?.(e.data.note); jobs.delete(e.data.id); e.data.err ? j?.no(Error(e.data.err)) : j?.ok(e.data.res); }, onerror: e => gone(Error(e.message || 'Worker')) }); const id = ++seq; jobs.set(id, { ok, no, note }); w.postMessage({ ...m, id }, tr); });
-  let mem = null; const memory = async () => mem ??= await get('intern', 'merkmale') ?? {};
-  async function learn(list) { const m = await memory(), todo = list.filter(([k]) => !m[k]).slice(0, 3000); for (let i = 0; i < todo.length; i += 40) { const part = todo.slice(i, i + 40), r = await ask({ op: 'lernen', urls: part.map(x => img(x[1], 'small')) }); part.forEach(([k], n) => { if (r[n]) m[k] = r[n]; }); await put('intern', 'merkmale', m); } }
+  let mem = null, scanning = false; const memory = async () => mem ??= await get('intern', 'merkmale') ?? {};
+  async function learn(list) { const m = await memory(), todo = list.filter(([k]) => !m[k]).slice(0, 3000); for (let i = 0; i < todo.length; i += 40) { while (scanning) await wait(1500); const part = todo.slice(i, i + 40), r = await ask({ op: 'lernen', urls: part.map(x => img(x[1], 'small')) }); part.forEach(([k], n) => { if (r[n]) m[k] = r[n]; }); await put('intern', 'merkmale', m); } }
   let byGrp = null, forDb = null;
+  const SILENT = 9e4, COMPARE = 12e3; // Abbruch, wenn die Erkennung 90 s nichts meldet; höchstens 12 s für den Ausgabenvergleich aller Karten
   const PLAIN = new Set(['expansion', 'core', 'commander', 'masters', 'draft_innovation']);
   async function scan(bmp, data, signal, note) {
     if (forDb !== data) { byGrp = new Map(); grp.forEach((g, i) => { if (g !== 65535 && data.prints[i]) (byGrp.get(g) ?? byGrp.set(g, []).get(g)).push(data.prints[i]); }); forDb = data; }
     const m = await memory(), keys = Object.keys(m), k = Math.min(1, 2800 / Math.max(bmp.width, bmp.height)), W = Math.round(bmp.width * k), H = Math.round(bmp.height * k), c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(bmp, 0, 0, W, H); const d = g.getImageData(0, 0, W, H);
     const stop = () => gone({ code: 'cancelled' }); signal?.addEventListener('abort', stop); if (signal?.aborted) throw { code: 'cancelled' };
+    let dog; const alive = () => { clearTimeout(dog); dog = setTimeout(() => gone(Error('Erkennung antwortet nicht')), SILENT); }; scanning = true; alive();
     try {
-      const hits = await ask({ op: 'finden', w: W, h: H, buf: d.data.buffer, extra: keys.map(x => m[x]) }, [d.data.buffer], note), N = Math.max(...byGrp.keys()) + 1, out = [];
+      const hits = await ask({ op: 'finden', w: W, h: H, buf: d.data.buffer, extra: keys.map(x => m[x]) }, [d.data.buffer], x => { alive(); note?.(x); }), out = [], until = Date.now() + COMPARE; let ready = 0; clearTimeout(dog);
       const pr = t => t >= hits.basis ? [data.byPrint.get(keys[t - hits.basis].replace(/\/(.*)$/, (_, n) => '/' + L.normCn(n)))].filter(Boolean) : byGrp.get(t) ?? [];
-      for (const [i, h] of hits.list.entries()) {
-        const s = h.top[0][0], first = pr(h.top[0][1])[0]; if (!first) continue; const card = data.cards[first.card];
-        const today = new Date().toLocaleDateString('sv'), rank = p => { const x = data.sets.get(p.set); return (x && x.date <= today ? 4 : 0) + (PLAIN.has(x?.type) ? 2 : 0); };
+      await Promise.all(hits.list.map(async (h, i) => {
+        const s = h.top[0][0], first = pr(h.top[0][1])[0]; if (!first) return; const card = data.cards[first.card];
+        const today = new Date().toLocaleDateString('sv'); let twin = false; const rank = p => { const x = data.sets.get(p.set); return (x && x.date <= today ? 4 : 0) + (PLAIN.has(x?.type) ? 2 : 0); };
         const cand = [...new Set(h.top.filter(t => t[0] > s - .05).flatMap(t => pr(t[1])).filter(p => p.card === first.card))].sort((a, b) => rank(b) - rank(a) || (data.sets.get(b.set)?.date ?? '').localeCompare(data.sets.get(a.set)?.date ?? ''));
-        let p = cand[0], sure = cand.length === 1;
-        if (!sure) { const l = cand.slice(0, 14).map(x => [x, idOf(x.i)]).filter(x => x[1]); const r = await ask({ op: 'vergleich', i, urls: l.map(x => img(x[1], 'normal')) }).catch(e => { if (e?.code) throw e; return null; }); if (r) { const o = r.map((v, j) => [v, l[j][0]]).sort((a, b) => b[0] - a[0]); if (o[0][0] > .45) { if (o[0][0] - (o[1]?.[0] ?? 0) > .03) p = o[0][1]; sure = o[0][0] - (o[1]?.[0] ?? 0) > .1 && cand.length <= 14; } } }
+        // Promo-Fassungen mit gleichem Bild sind selten: gibt es genau eine normale Ausgabe, wird sie genommen
+        const reg = cand.filter(p => data.sets.get(p.set)?.type !== 'promo'); let p = reg[0] ?? cand[0], sure = cand.length === 1 || reg.length === 1; if (s - (h.top.find(t => pr(t[1]).some(q => q.card !== first.card))?.[0] ?? 0) < .04) twin = true;
+        if (!sure) { const l = cand.slice(0, 14).map(x => [x, idOf(x.i)]).filter(x => x[1]); const ms = Math.max(1, until - Date.now()), r = await Promise.race([ask({ op: 'vergleich', i, ms, urls: l.map(x => img(x[1], 'normal')) }), wait(ms + 4000).then(() => null)]).catch(e => { if (e?.code) throw e; return null; }); if (r) { const o = r.map((v, j) => [v, l[j][0]]).sort((a, b) => b[0] - a[0]); if (o[0][0] > .45) { if (o[0][0] - (o[1]?.[0] ?? 0) > .03) p = o[0][1]; sure = o[0][0] - (o[1]?.[0] ?? 0) > .1 && cand.length <= 14; } } }
         const blob = await new Promise(ok => { const c = document.createElement('canvas'); c.width = 378; c.height = 528; c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(h.card), 378, 528), 0, 0); c.toBlob(ok, 'image/jpeg', .88); });
-        out.push({ print: p, card, blob, why: s < .78 ? 'Karte nicht sicher erkannt' : sure ? '' : 'Ausgabe bitte prüfen', y: h.q.reduce((a, x) => a + x[1], 0) / 4 / H, x: h.q[0][0] / W });
-      }
-      return out.sort((a, b) => Math.abs(a.y - b.y) > .08 ? a.y - b.y : a.x - b.x);
-    } finally { signal?.removeEventListener('abort', stop); }
+        out.push({ print: p, card, blob, why: s < .78 || twin ? 'Karte nicht sicher erkannt' : sure ? '' : 'Ausgabe bitte prüfen', y: h.q.reduce((a, x) => a + x[1], 0) / 4 / H, x: h.q[0][0] / W }); note?.(.95 + .05 * ++ready / hits.list.length);
+      }));
+      let row = 0; out.sort((a, b) => a.y - b.y).forEach((o, i) => { if (i && o.y - out[i - 1].y > .07) row++; o.r = row; }); return out.sort((a, b) => a.r - b.r || a.x - b.x); // Reihenfolge wie auf dem Foto
+    } finally { clearTimeout(dog); scanning = false; signal?.removeEventListener('abort', stop); }
+  }
+  const warm = () => { if (!w) ask({ op: 'bereit' }).catch(() => {}); };
+  // Erkannte Karten, die noch nicht in der Sammlung sind
+  const keep = async l => l.length ? put('intern', 'ziehung', await Promise.all(l.map(async ({ blob, ...r }) => ({ ...r, bild: await blob?.arrayBuffer() })))) : del('intern', 'ziehung'), kept = async () => (await get('intern', 'ziehung'))?.map(({ bild, ...r }) => ({ ...r, blob: bild && asBlob(bild) }));
+
+  // ---------- Fertige Decks: mitgeliefert (decks_bauen.js), neuere kommen von MTGJSON ----------
+  const MJ = 'https://mtgjson.com/api/v5/'; let own = null;
+  async function decks() {
+    const r = await fetch('data/fertig.csv'); if (!r.ok) throw Error('fertig');
+    own = (await r.text()).split('\n').map(l => { const [typ, file, name, set, date, cmd, list] = l.split('\t'); return { typ, file, name, set, date, cmd, list }; }); return shelfOf(await get('intern', 'decks'));
+  }
+  const shelfOf = n => { const have = new Set(own.map(d => d.file)); return [...own, ...(n?.l ?? []).filter(d => !have.has(d.file))].sort((a, b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name)); };
+  async function newDecks() { // höchstens einmal am Tag
+    const old = await get('intern', 'decks'); if (navigator.onLine === false || Date.now() - (old?.am ?? 0) < FRISCH) return null;
+    const r = await fetch(MJ + 'DeckList.json', { signal: AbortSignal.timeout?.(20000) }); if (!r.ok) throw Error('DeckList'); const typ = new Set(own.map(d => d.typ)), have = new Set(own.map(d => d.file)), was = new Map((old?.l ?? []).map(d => [d.file, d]));
+    const l = (await r.json()).data.filter(d => typ.has(d.type) && !have.has(d.fileName) && /^\w+$/.test(d.fileName)).map(d => was.get(d.fileName) ?? { typ: d.type, file: d.fileName, name: cl(d.name), set: String(d.code).toLowerCase(), date: d.releaseDate, cmd: '' });
+    await put('intern', 'decks', { am: Date.now(), l }); return l.length ? shelfOf({ l }) : null;
+  }
+  async function deckCards(d) {
+    if (!d.list) { const r = await fetch(`${MJ}decks/${d.file}.json`, { signal: AbortSignal.timeout?.(30000) }); if (!r.ok) throw Error('Deck'); const x = (await r.json()).data, S = {};
+      d.cmd = (x.commander ?? []).map(c => c.name).join(' + '); for (const c of [...x.commander ?? [], ...x.mainBoard ?? [], ...x.sideBoard ?? []]) (S[c.setCode.toLowerCase()] ??= []).push(`${c.number}${c.count > 1 ? '*' + c.count : ''}${c.isFoil || c.isEtched ? '!' : ''}`);
+      d.list = Object.entries(S).map(([s, l]) => s + ' ' + l.join(',')).join(';'); const n = await get('intern', 'decks'); if (n) { const i = n.l.findIndex(y => y.file === d.file); if (i >= 0) { const { hay, ...y } = d; n.l[i] = y; await put('intern', 'decks', n); } } }
+    return d.list.split(';').flatMap(g => { const i = g.indexOf(' '), set = g.slice(0, i); return g.slice(i + 1).split(',').map(x => { const m = x.match(/^(.*?)(?:\*(\d+))?(!)?$/); return { set, cn: m[1], q: +(m[2] ?? 1), f: !!m[3] }; }); });
   }
   // ---------- iPhone: offline bereithalten und zum Home-Bildschirm führen ----------
   if (location.protocol.startsWith('http')) navigator.serviceWorker?.register('sw.js').catch(e => console.warn('Offline', e));
@@ -129,5 +157,5 @@ window.Solo = (() => {
     const d = document.createElement('dialog'); d.className = 'home'; d.innerHTML = `<div class="hd"><h2>Als App ablegen</h2></div><div class="d"><img src="icon-180.png" alt="" width="84" height="84"><p>Leg den Kartensammler auf deinen Home-Bildschirm. Dann startet er im Vollbild und ohne Browser.</p><ol><li>Tippe in Safari auf <b>Teilen</b>. Fehlt das Zeichen, tippe zuerst auf die drei Punkte.</li><li>Wähle <b>Zum Home-Bildschirm</b>.</li><li>Lass <b>Als Web-App öffnen</b> an und tippe auf <b>Hinzufügen</b>.</li></ol><p class="soft">Trag deine Karten erst dort ein. Safari und die App auf dem Home-Bildschirm speichern getrennt.</p><button class="btn">Nur ansehen</button></div>`;
     d.querySelector('button').onclick = () => d.remove(); document.body.append(d); d.showModal(); d.querySelector('button').blur();
   }
-  return { tables, texts, idOf, img, photo, backup, restore, update, due, scan, stand: s => [neu.stand, s].sort().pop() };
+  return { tables, texts, idOf, img, photo, backup, restore, update, due, scan, warm, keep, kept, decks, newDecks, deckCards, stand: s => [neu.stand, s].sort().pop() };
 })();

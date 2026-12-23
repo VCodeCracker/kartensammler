@@ -56,7 +56,7 @@ async function loadData() {
     if (solo) [c, p, s] = await solo.tables(c, p, s);
     Img.index(im, pk); db = L.build(c, p, s); stand = m[0]?.stand ?? ''; if (solo) { stand = solo.stand(stand); setTimeout(() => solo.due(stand) && refresh(), 1500); }
   } catch (e) { console.error(e); loadErr = 'Die Kartendatenbank konnte nicht geladen werden. Prüfe deine Internetverbindung.'; }
-  rebuild();
+  rebuild(); if (db) loadReview();
 }
 const getTexts = () => textsP ??= fetch('data/texts.csv').then(r => r.text()).then(t => solo ? solo.texts(t) : t).then(t => texts = t.split('\n').slice(1)).catch(() => { textsP = null; return null; });
 
@@ -118,15 +118,20 @@ async function add(items) { // {print,f,l,q,blob}
   return async () => { for (const [s, c] of Object.entries(undo)) await write(s, c); };
 }
 let tt;
-function toast(msg, undo) {
+function toast(msg, undo, label = 'Rückgängig') {
   const t = $('#toast'); t.textContent = msg; t.hidden = false;
-  if (undo) { const b = document.createElement('button'); b.textContent = 'Rückgängig'; b.onclick = () => { t.hidden = true; undo().catch(failed); }; t.append(b); }
+  if (undo) { const b = document.createElement('button'); b.textContent = label; b.onclick = () => { t.hidden = true; Promise.resolve(undo()).catch(failed); }; t.append(b); }
   clearTimeout(tt); tt = setTimeout(() => t.hidden = true, undo ? 8000 : 4500);
 }
 
 // ---------- Ansichten ----------
 let seen = '';
+function badge() { // Scan-Knopf: Fortschritt, danach Zahl der Karten, die noch übernommen werden müssen
+  const b = $('#nav-scannen'), n = S.review.length; b.querySelector('span').textContent = busy ? busy.pct ? `Scan ${busy.pct} %` : 'Läuft' : 'Scannen'; b.classList.toggle('run', !!busy);
+  let i = b.querySelector('em'); if (n && !busy) { i ??= b.appendChild(document.createElement('em')); i.textContent = n; i.setAttribute('aria-label', `${cardsN(n)} noch nicht übernommen`); } else i?.remove();
+}
 function render() {
+  badge(); keepReview();
   document.querySelectorAll('nav [data-v]').forEach(b => b.dataset.v === S.view ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   const act = document.activeElement, id = main.contains(act) ? act.id : '', pos = id && act.selectionStart;
   main.className = 'v-' + S.view + (seen === S.view ? '' : ' fresh'); seen = S.view;
@@ -204,12 +209,14 @@ function setList() {
 function vScan() {
   const R = S.review.map((r, i) => ({ r, i })), on = S.review.filter(r => r.on && r.pi != null), sum = db ? on.reduce((a, r) => a + (L.price(db.prints[r.pi], r.f) ?? 0) * r.q, 0) : 0;
   const bad = R.filter(x => x.r.on && x.r.why || x.r.pi == null), good = R.filter(x => !bad.includes(x)), ok = db && imgLimit, best = db && on.length > 1 ? on.reduce((a, r) => (L.price(db.prints[r.pi], r.f) ?? 0) > (L.price(db.prints[a.pi], a.f) ?? 0) ? r : a) : null;
-  const btns = `${touch ? `<button class="btn ${R.length ? '' : 'go'}" id="b-cam" data-act="cam" ${ok ? '' : 'disabled'}>Foto aufnehmen</button>` : ''}<button class="btn ${R.length || touch ? '' : 'go'}" id="b-shoot" data-act="shoot" ${ok ? '' : 'disabled'}>${touch ? 'Aus Fotos wählen' : 'Foto wählen'}</button><button class="btn" id="b-man" data-act="manual" ${db ? '' : 'disabled'}>Von Hand suchen</button>`;
-  if (busy) return `<div class="wrap scanning"><h1 class="ttl">${esc(busy.msg)}</h1><div class="shot ${busy.url ? '' : 'blank'}">${busy.url ? `<img alt="Dein Foto" src="${esc(busy.url)}">` : ''}<i></i></div><p id="b-note">${solo ? 'Je nach Gerät dauert es wenige Sekunden bis etwa eine Minute.' : 'Bei vielen Karten dauert es ein bis zwei Minuten.'}</p><button class="btn" id="b-stop" data-act="stop">Abbrechen</button></div>`;
+  const btns = `${touch ? `<button class="btn ${R.length ? '' : 'go'}" id="b-cam" data-act="cam" ${ok ? '' : 'disabled'}>Foto aufnehmen</button>` : ''}<button class="btn ${R.length || touch ? '' : 'go'}" id="b-shoot" data-act="shoot" ${ok ? '' : 'disabled'}>${touch ? 'Aus Fotos wählen' : 'Foto wählen'}</button><button class="btn" id="b-man" data-act="manual" ${db ? '' : 'disabled'}>Von Hand suchen</button>${solo ? `<button class="btn" id="b-kauf" data-act="bought" ${db ? '' : 'disabled'}>Gekauftes Deck eintragen</button>` : ''}`;
+  const live = busy && solo ? `<div class="wrap scanning ${R.length ? 'small' : ''}"><h1 class="ttl">${esc(busy.msg)}</h1><div class="shot ${busy.url ? '' : 'blank'}">${busy.url ? `<img alt="Dein Foto" src="${esc(busy.url)}">` : ''}<i></i></div><p id="b-note">${esc(busy.note || 'Foto wird vorbereitet')}</p><p class="soft">Du kannst solange überall in der App weitermachen. Lass sie nur geöffnet.${busy.todo ? ` ${busy.todo === 1 ? 'Ein weiteres Foto wartet' : `${busy.todo} weitere Fotos warten`}.` : ''}</p><div class="acts"><button class="btn" id="b-more" data-act="shoot">Weitere Fotos dazu</button><button class="btn" id="b-stop" data-act="stop">Abbrechen</button></div></div>` : '';
+  if (live && !R.length) return live;
+  if (busy && !solo) return `<div class="wrap scanning"><h1 class="ttl">${esc(busy.msg)}</h1><div class="shot ${busy.url ? '' : 'blank'}">${busy.url ? `<img alt="Dein Foto" src="${esc(busy.url)}">` : ''}<i></i></div><p id="b-note">Bei vielen Karten dauert es ein bis zwei Minuten.</p><button class="btn" id="b-stop" data-act="stop">Abbrechen</button></div>`;
   if (!R.length) { const s = stars(6); return `<div class="wrap scan0"><div class="say"><h1 class="ttl">Karten scannen</h1><p>Leg bis zu 15 Karten nebeneinander, ${solo ? 'mit etwas Abstand und am besten auf einem einfarbigen Untergrund. Vermeide spiegelndes Licht.' : 'ohne dass sie sich überdecken. Name und untere Kante sollen gut lesbar sein.'}</p>${status()}${scanErr ? `<div class="note bad"><p>${esc(scanErr)}</p></div>` : ''}<div class="acts">${btns}</div>${sampleNote()}</div><div class="table" id="drop" aria-hidden="true"><div>${s.length ? s.map(p => face(db.cards[p.card], p)).join('') : wait(6)}</div></div></div>`; }
   let n = 0; const rows = l => `<div class="pull">${l.map(x => rev(x.r, x.i, n++)).join('')}</div>`;
-  const html = `<div class="wrap"><h1 class="ttl">Deine Ziehung</h1>${status()}${scanErr ? `<div class="note bad"><p>${esc(scanErr)}</p></div>` : ''}
-  ${db ? `${best ? `<p class="lede">Beste Karte: <b>${esc(db.cards[db.prints[best.pi].card].name)}</b> für ${eur(L.price(db.prints[best.pi], best.f))}</p>` : ''}<div class="${deal ? 'deal' : ''}">${bad.length ? `<section class="band"><h2>Bitte prüfen</h2>${rows(bad)}</section>` : ''}${good.length ? `<section class="band">${bad.length ? '<h2>Erkannt</h2>' : ''}${rows(good)}</section>` : ''}</div><section class="band"><h2>Noch mehr Karten?</h2><div class="acts">${btns}</div></section></div>
+  const html = `${live}<div class="wrap">${live ? '<h2>Schon erkannt</h2>' : '<h1 class="ttl">Deine Ziehung</h1>'}${status()}${scanErr ? `<div class="note bad"><p>${esc(scanErr)}</p></div>` : ''}
+  ${db ? `${best ? `<p class="lede">Beste Karte: <b>${esc(db.cards[db.prints[best.pi].card].name)}</b> für ${eur(L.price(db.prints[best.pi], best.f))}</p>` : ''}<div class="${deal ? 'deal' : ''}">${bad.length ? `<section class="band"><h2>Bitte prüfen</h2>${rows(bad)}</section>` : ''}${good.length ? `<section class="band">${bad.length ? '<h2>Erkannt</h2>' : ''}${rows(good)}</section>` : ''}</div>${live ? '' : `<section class="band"><h2>Noch mehr Karten?</h2><div class="acts">${btns}</div></section>`}</div>
   <div class="dock"><span><b>${eur(sum)}</b><small>${cardsN(on.reduce((a, r) => a + r.q, 0))}</small></span><button class="btn bad" id="b-disc" data-act="discard">Verwerfen</button><button class="btn go" id="b-take" data-act="take" ${on.length && (loaded || !store) ? '' : 'disabled'}>Übernehmen</button></div>` : '</div>'}`;
   deal = false; return html;
 }
@@ -222,12 +229,13 @@ function rev(r, i, n) {
 
 function vDecks() {
   const head = '<div class="wrap"><h1 class="ttl">Was kann ich bauen?</h1>' + status();
+  const buy = solo ? '<button class="btn" id="d-buy" data-act="bought">Gekauftes Deck eintragen</button>' : '';
   if (!db) return head + '</div>';
-  if (!entries.length) return `${head}<p class="lede">Sobald Karten in deiner Sammlung sind, findest du hier Decks, die du damit bauen kannst.</p><div class="acts"><button class="btn go" data-act="go" data-v="scannen">Karten scannen</button></div></div>`;
+  if (!entries.length) return `${head}<p class="lede">Sobald Karten in deiner Sammlung sind, findest du hier Decks, die du damit bauen kannst.</p><div class="acts"><button class="btn go" data-act="go" data-v="scannen">Karten scannen</button>${buy}</div></div>`;
   const cmd = L.commanders(entries).slice(0, 8), owned = L.ownedByCard(entries);
   return `${head}<div class="ask"><label class="f">Format<select id="d-fmt" data-d="fmt">${opts([...Object.entries(L.FORMATS), ['x', 'Freies Spiel, 60 Karten']], S.dq.fmt)}</select></label><label class="f grow">Wunsch (freiwillig)<input type="text" id="d-wish" data-d="wish" placeholder="Viele Drachen, höchstens 20 € dazu" value="${esc(S.dq.wish)}"></label>
   <label class="tick"><input type="checkbox" id="d-only" data-d="only" ${S.dq.only ? 'checked' : ''}><span>Nur Karten, die ich habe</span></label>
-  ${deckBusy ? `<div class="note"><p>${esc(deckBusy.msg)}</p><div class="prog run"><i></i></div><button class="btn" id="d-stop" data-act="dstop">Abbrechen</button></div>` : `<button class="btn go" id="d-go" data-act="suggest" ${sample || solo ? '' : 'disabled'}>Decks vorschlagen</button>${sampleState === 'none' ? sampleNote() : ''}`}${deckErr ? `<div class="note bad"><p>${esc(deckErr)}</p></div>` : ''}</div>
+  ${deckBusy ? `<div class="note"><p>${esc(deckBusy.msg)}</p><div class="prog run"><i></i></div><button class="btn" id="d-stop" data-act="dstop">Abbrechen</button></div>` : `<button class="btn go" id="d-go" data-act="suggest" ${sample || solo ? '' : 'disabled'}>Decks vorschlagen</button>${buy}${sampleState === 'none' ? sampleNote() : ''}`}${deckErr ? `<div class="note bad"><p>${esc(deckErr)}</p></div>` : ''}</div>
   ${decks.map(d => vDeck(d, owned)).join('')}
   ${cmd.length ? `<section class="band"><h2>Deine möglichen Commander</h2><div class="cmds">${cmd.map(x => { const e = entries.find(e => e.card === x.card); return `<div class="cmd">${tile(e, 0)}<div><b>${esc(x.card.name)}</b><small>${x.fit} deiner Karten passen dazu</small><button class="btn" data-act="build" data-v="${esc(x.card.name)}" ${deckBusy || !sample ? 'disabled' : ''}>Deck bauen</button></div></div>`; }).join('')}</div></section>` : ''}</div>`;
 }
@@ -376,18 +384,19 @@ async function sharpen(b, rows, signal) {
 }
 
 async function scan(files) {
-  files = [...files].filter(f => f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic)$/i.test(f.name)); if (!files.length || busy || !db || !(sample || solo)) return;
-  S.view = 'scannen'; scanErr = ''; const ctl = new AbortController(); let none = 0;
+  files = [...files].filter(f => f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic)$/i.test(f.name)); if (!files.length || !db || !(sample || solo)) return;
+  if (busy) { if (solo) { queue.push(...files); busy.todo = (busy.todo ?? 0) + files.length; toast(files.length === 1 ? 'Das Foto kommt gleich dran' : `${files.length} Fotos kommen gleich dran`); if (S.view === 'scannen') render(); } return; }
+  queue = files; S.view = 'scannen'; scanErr = ''; const before = S.review.length; let lock = null; if (solo) navigator.wakeLock?.request('screen').then(l => busy ? lock = l : l.release()).catch(() => {}); const ctl = new AbortController(); let none = 0;
   try {
     for (let i = 0; i < files.length; i++) {
       const pre = files.length > 1 ? `Foto ${i + 1} von ${files.length}: ` : '';
-      if (busy?.url) URL.revokeObjectURL(busy.url); busy = { ctl, url: URL.createObjectURL(files[i]), msg: pre + 'Foto wird vorbereitet' }; render();
+      if (busy?.url) URL.revokeObjectURL(busy.url); busy = { ctl, url: URL.createObjectURL(files[i]), msg: pre + 'Foto wird vorbereitet', todo: files.length - i - 1 }; if (!solo || i === 0 || S.view === 'scannen') render();
       let b; try { b = await bitmap(files[i]); } catch { throw { code: 'image_rejected' }; }
       if (solo) {
-        busy.msg = pre + 'Karten werden erkannt'; render();
-        const l = await solo.scan(b, db, ctl.signal, x => { const e = $('#b-note'); if (e && x > .02) e.textContent = `${Math.round(x * 100)} % des Fotos geprüft`; }); b.close?.(); if (!l.length) none++;
+        busy.msg = pre + 'Karten werden erkannt'; if (S.view === 'scannen') render();
+        const l = await solo.scan(b, db, ctl.signal, x => { if (!busy) return; const n = Math.min(99, Math.round(x * 100)); if (n === busy.pct) return; busy.pct = n; busy.note = x < .7 ? `${n} %, Karten werden gesucht` : x < .95 ? `${n} %, Treffer werden geprüft` : `${n} %, Ausgaben werden verglichen`; const e = $('#b-note'); if (e) e.textContent = busy.note; badge(); }); b.close?.(); if (!l.length) none++;
         for (const r of l) S.review.push({ n: r.card.name, p: '', pi: r.print.i, why: r.why, f: !r.print.fin.includes('n'), l: LANGN[mem('spr')] ? mem('spr') : 'en', q: 1, on: true, blob: r.blob, url: URL.createObjectURL(r.blob) });
-        continue;
+        keepReview(true); if (l.length && i + 1 < files.length && S.view === 'scannen') { deal = false; render(); } continue;
       }
       const im = await parts(b, imgLimit);
       busy.msg = pre + 'Karten werden erkannt'; render();
@@ -412,7 +421,54 @@ async function scan(files) {
     }
     if (none) scanErr = none === files.length ? 'Auf dem Foto wurden keine Magic-Karten erkannt. Geh näher ran und achte auf gutes Licht.' : 'Auf einem Foto wurden keine Karten erkannt.';
   } catch (e) { if (e?.code !== 'cancelled') { console.error(e); scanErr = solo ? e?.code === 'image_rejected' ? 'Dieses Foto kann nicht gelesen werden. Nimm ein JPG oder PNG.' : 'Die Erkennung ist abgebrochen. Versuch es bitte noch einmal, am besten mit weniger Karten.' : claudeErr(e); } }
-  busy = null; deal = true; render();
+  lock?.release().catch(() => {}); if (busy?.url) URL.revokeObjectURL(busy.url); busy = null; queue = [];
+  if (S.view === 'scannen' || !solo) { deal = true; render(); }
+  else { badge(); const n = S.review.length - before; if (n > 0) toast(`${cardsN(n)} erkannt`, () => { deal = true; go('scannen'); }, 'Ansehen'); else if (scanErr) toast(scanErr); }
+}
+let queue = [];
+// Erkannte, noch nicht übernommene Karten überstehen auch Schließen und Aktualisieren der App
+let kept = '', keepReady = false;
+function keepReview(now) {
+  if (!solo || !keepReady) return; const sig = JSON.stringify(S.review.map(r => [r.pi, r.on, r.f, r.l, r.q, r.why, r.url])); if (sig === kept) return; kept = sig;
+  solo.keep(S.review.map(({ url, pi, geo, ...r }) => ({ ...r, at: pi != null ? db.prints[pi].set + '/' + L.normCn(db.prints[pi].cn) : null }))).catch(e => console.warn('Ziehung', e));
+}
+async function loadReview() {
+  if (!solo || keepReady) return; const l = await solo.kept().catch(() => null) ?? []; if (keepReady) return;
+  if (l.length) S.review = [...l.map(({ at, ...r }) => ({ ...r, pi: at ? db.byPrint.get(at)?.i ?? null : null, url: r.blob ? URL.createObjectURL(r.blob) : undefined })), ...S.review]; keepReady = true; render();
+}
+
+// ---------- Gekaufte Decks auf einmal eintragen ----------
+let shelf = null; const DTYP = { 'Commander Deck': 'Commander', 'Brawl Deck': 'Brawl', 'Planeswalker Deck': 'Planeswalker-Deck', 'Challenger Deck': 'Challenger', 'Pioneer Challenger Deck': 'Pioneer Challenger', 'Starter Deck': 'Einsteigerdeck', 'Starter Kit': 'Starter Kit', 'Theme Deck': 'Themendeck', 'Intro Pack': 'Intro Pack', 'Event Deck': 'Event Deck', 'Modern Event Deck': 'Event Deck', 'Duel Deck': 'Duel Deck', 'Game Night Deck': 'Game Night', 'Clash Pack': 'Clash Pack', 'Premium Deck': 'Premium Deck', 'Planechase Deck': 'Planechase', 'Archenemy Deck': 'Archenemy', 'Advanced Deck': 'Advanced Deck', 'Duel Of The Planeswalkers Deck': 'Planeswalker-Duell', 'Guild Kit': 'Guild Kit' };
+const leadCard = d => d.cmd ? L.findCard(db, d.cmd.split(' + ')[0]) : null;
+async function boughtSheet(q = '') {
+  show('Gekauftes Deck', `<p class="soft">Such dein Deck, dann landen alle Karten daraus auf einmal in deiner Sammlung.</p><input type="search" id="kq" placeholder="Deck, Commander oder Set" aria-label="Deck suchen" value="${esc(q)}" autocomplete="off" autocorrect="off"><div id="kr"><p class="soft">Decks werden geladen</p></div>`, 'kauf');
+  try { shelf ??= await solo.decks(); } catch { shelf = null; const r = $('#kr'); if (r) r.innerHTML = '<div class="note bad"><p>Die Deckliste konnte nicht geladen werden. Prüf deine Internetverbindung.</p></div>'; return; }
+  boughtList(); solo.newDecks(shelf).then(l => { if (l) { shelf = l; boughtList(); } }).catch(e => console.warn('Neue Decks', e));
+}
+function boughtList() {
+  const r = $('#kr'); if (!r || !shelf) return; const q = L.norm($('#kq').value).split(' ').filter(Boolean), today = new Date().toLocaleDateString('sv');
+  const hit = shelf.map((d, i) => [d, i]).filter(([d]) => q.length ? q.every(w => (d.hay ??= L.norm(`${d.name} ${d.cmd} ${leadCard(d)?.de ?? ''} ${setName(d.set)} ${d.set} ${DTYP[d.typ] ?? ''}`)).includes(w)) : d.typ === 'Commander Deck').slice(0, 60);
+  r.innerHTML = hit.map(([d, i]) => { const c = leadCard(d); return `<button class="li" data-act="bdeck" data-v="${i}">${c ? face(c, null) : `<span class="card C"><span class="fb"><b>${esc(d.name)}</b></span></span>`}<span><span class="t">${esc(d.name)}</span><small>${setSym(d.set)} ${esc(setName(d.set))}</small></span><b>${d.date > today ? 'bald' : d.date.slice(0, 4)}</b></button>`; }).join('') || '<p class="none">Kein Deck gefunden. Probier den englischen Namen von der Schachtel.</p>';
+}
+let bought = null;
+async function boughtDeck(i) {
+  const q = $('#kq')?.value ?? '', bk = () => boughtSheet(q), d = shelf[i]; let list;
+  try { list = await solo.deckCards(d); } catch { return toast('Dieses Deck konnte nicht geladen werden. Prüf deine Internetverbindung.'); }
+  const items = [], lost = []; for (const x of list) { const p = db.byPrint.get(x.set + '/' + L.normCn(x.cn)); if (p) items.push({ print: p, f: x.f && /[fe]/.test(p.fin) || !p.fin.includes('n'), q: x.q }); else lost.push(x); }
+  const n = items.reduce((a, x) => a + x.q, 0), sum = items.reduce((a, x) => a + (L.price(x.print, x.f) ?? 0) * x.q, 0), c = leadCard(d), lead = items.find(x => c && x.print.card === c.i), again = decks.some(x => x.kauf === d.file); bought = { d, items, c };
+  const sorted = [...items].sort((a, b) => (b === lead) - (a === lead) || (L.price(b.print, b.f) ?? 0) - (L.price(a.print, a.f) ?? 0));
+  show(esc(d.name), `<div class="info">${c ? hero(c, lead?.print, { foil: lead?.f }) : ''}<div class="stack"><div class="row sp"><span class="price">${eur(sum)}</span><span><b>${cardsN(n)}</b></span></div><div>${setSym(d.set)} <b>${esc(setName(d.set))}</b>, ${DTYP[d.typ] ?? 'Deck'} von ${d.date.slice(0, 4)}</div>
+  ${again ? '<div class="note"><p>Dieses Deck hast du schon eingetragen. Übernimm es nur noch einmal, wenn du es doppelt besitzt.</p></div>' : ''}${lost.length ? `<div class="note bad"><p>${cardsN(lost.reduce((a, x) => a + x.q, 0))} aus dem Deck kennt die App noch nicht. Aktualisiere unter Export und trag sie dann nach.</p></div>` : ''}
+  <label class="f">Sprache deiner Karten<select id="k-l">${opts(Object.entries(LANGN), LANGN[mem('spr')] ? mem('spr') : 'de')}</select></label><button class="btn go" id="b-take-deck" data-act="btake">Alle ${n} Karten übernehmen</button></div></div>
+  <section class="band"><h3>Inhalt</h3><div class="wall">${sorted.map(x => `<button class="pocket" data-act="peek" data-v="${x.print.i}" aria-label="${x.q} ${esc(db.cards[x.print.card].name)}">${face(db.cards[x.print.card], x.print, { foil: x.f })}<span class="cap"><b>${x.q}×</b><span>${eurS(L.price(x.print, x.f))}</span></span></button>`).join('')}</div></section>`, 'kaufdeck' + i, { back: bk, tint: 1, cls: 'full' });
+}
+async function boughtTake(b) {
+  const { d, items, c } = bought, l = $('#k-l').value, n = items.reduce((a, x) => a + x.q, 0), t = Date.now(), id = 'd' + t.toString(36) + 'k'; b.disabled = true; mem('spr', l);
+  try {
+    const un = await add(items.map(x => ({ ...x, l }))), by = new Map(); for (const x of items) by.set(x.print.card, (by.get(x.print.card) ?? 0) + x.q);
+    if (store) await store.doc('decks/' + id).set({ name: d.name, commander: c?.name ?? '', plan: `Fertiges Deck aus ${setName(d.set)}, ${d.date.slice(0, 4)}.`, format: d.typ === 'Commander Deck' ? 'c' : 'x', t, kauf: d.file, cards: [...by].map(([i, q]) => ({ q, n: db.cards[i].name })) });
+    dlg.close(); S.f = { ...F0 }; go('sammlung'); toast(`${d.name}: ${cardsN(n)} in der Sammlung`, async () => { await un(); if (store) await store.doc('decks/' + id).delete(); });
+  } catch (e) { failed(e); b.disabled = false; }
 }
 
 // ---------- Decks vorschlagen ----------
@@ -447,7 +503,7 @@ Collection (quantity, name, cost, type${len > 40 ? ', text' : ''}):\n${list}`;
 }
 
 // ---------- Bedienung ----------
-const go = v => { S.view = v; try { history.replaceState(null, '', '#' + v); } catch {} render(); scrollTo(0, 0); };
+const go = v => { S.view = v; if (v === 'scannen') solo?.warm(); try { history.replaceState(null, '', '#' + v); } catch {} render(); scrollTo(0, 0); };
 const refilter = () => { shown = 90; if (dlg.open && sheet === 'filter') { filterSheet(); showRes(); } else render(); };
 const redo = i => { render(); revSheet(i); };
 const A = {
@@ -473,6 +529,7 @@ const A = {
   eq: b => { const e = find(cur.set, cur.key), q = e.q + +b.dataset.d; if (q < 1) return A.edel(); write(cur.set, { [cur.key]: { q } }).catch(failed); },
   efoil: () => move({ f: find(cur.set, cur.key).f ? 0 : 1 }).catch(failed),
   edel: () => { const e = find(cur.set, cur.key), { set, key } = cur; dlg.close(); write(set, { [key]: { q: 0 } }).then(() => toast(`${e.n} entfernt`, () => write(set, { [key]: { q: e.q } }))).catch(failed); },
+  bought: () => db && boughtSheet(), bdeck: b => boughtDeck(+b.dataset.v), btake: b => boughtTake(b),
   suggest: () => suggest(), build: b => suggest(b.dataset.v),
   dcopy: b => { const d = decks.find(x => x.id === b.dataset.v), k = L.checkDeck(db, d, L.ownedByCard(entries)); copy(k.list.map(x => `${x.qty} ${x.card.name}`).join('\n')); },
   dbuy: b => { const d = decks.find(x => x.id === b.dataset.v), k = L.checkDeck(db, d, L.ownedByCard(entries)); copy(k.list.filter(x => x.miss).map(x => `${x.miss} ${x.card.name}`).join('\n')); },
@@ -489,6 +546,7 @@ let qt; const soon = f => { clearTimeout(qt); qt = setTimeout(f, 120); };
 addEventListener('input', e => { const t = e.target;
   if (t.id === 'q') { S.f.q = t.value; soon(() => { shown = 90; showRes(); }); }
   else if (t.id === 'sq') { S.sq = t.value; soon(() => { const r = $('#sres'); if (r) r.innerHTML = setList(); save(); }); }
+  else if (t.id === 'kq') soon(boughtList);
   else if (t.id === 'pq') soon(() => $('#pq') && pickList());
   else if (t.dataset.d && t.id.startsWith('d-')) { S.dq[t.dataset.d] = t.type === 'checkbox' ? t.checked : t.value; save(); } });
 addEventListener('change', e => { const t = e.target;

@@ -14,10 +14,16 @@ const Recog = (() => {
     const f = new Float32Array(D); let n = 0; for (let k = 0; k < D; k++) { let v = 0; const o = k * RAW; for (let i = 0; i < RAW; i++) v += (d[i] - mu[i]) * P[o + i]; f[k] = v; n += v * v; }
     n = Math.sqrt(n) || 1; for (let k = 0; k < D; k++) f[k] /= n; return f;
   }
-  let nrm;
+  let nrm, fast = null;
+  // Schneller Vergleich mit 16 Werten auf einmal (WebAssembly SIMD, Quelltext in tools/dot.js). Ohne Unterstützung rechnet search() in JavaScript.
+  const DOT = 'AGFzbQEAAAABCAFgBH9/f38AAggBAWUBbQIAAQMCAQAHBwEDZG90AAAKywMByAMBA3sCQANAIANFDQH9DAAAAAAAAAAAAAAAAAAAAAAhBCAB/QAEACEFIAD9AAQAIQYgBCAFIAb9nAH9fiAFIAb9nQH9fv2uAf2uASEEIAH9AAQQIQUgAP0ABBAhBiAEIAUgBv2cAf1+IAUgBv2dAf1+/a4B/a4BIQQgAf0ABCAhBSAA/QAEICEGIAQgBSAG/ZwB/X4gBSAG/Z0B/X79rgH9rgEhBCAB/QAEMCEFIAD9AAQwIQYgBCAFIAb9nAH9fiAFIAb9nQH9fv2uAf2uASEEIAH9AARAIQUgAP0ABEAhBiAEIAUgBv2cAf1+IAUgBv2dAf1+/a4B/a4BIQQgAf0ABFAhBSAA/QAEUCEGIAQgBSAG/ZwB/X4gBSAG/Z0B/X79rgH9rgEhBCAB/QAEYCEFIAD9AARgIQYgBCAFIAb9nAH9fiAFIAb9nQH9fv2uAf2uASEEIAH9AARwIQUgAP0ABHAhBiAEIAUgBv2cAf1+IAUgBv2dAf1+/a4B/a4BIQQgBCAEIAT9DQgJCgsMDQ4PAAECAwQFBgf9rgEhBCACIAT9GwAgBP0bAWo2AgAgAUGAAWohASACQQRqIQIgA0EBayEDDAALCws=';
+  function speed() { try { const m = new WebAssembly.Memory({ initial: Math.ceil((D + F.length + N * 4) / 65536) + 1 }), x = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(atob(DOT), c => c.charCodeAt(0))), { e: { m } }), at = D + F.length; new Int8Array(m.buffer).set(F, D); fast = { dot: x.exports.dot, q: new Int8Array(m.buffer, 0, D), o: new Int32Array(m.buffer, at, N), at }; } catch { fast = null; } }
   function search(f, top = 1) { // größte Ähnlichkeit (Kosinus)
-    if (!nrm) { nrm = new Float32Array(N); for (let j = 0, o = 0; j < N; j++) { let s = 0; for (let k = 0; k < D; k++, o++) s += F[o] * F[o]; nrm[j] = 1 / Math.sqrt(s || 1); } }
+    if (!nrm) { nrm = new Float32Array(N); for (let j = 0, o = 0; j < N; j++) { let s = 0; for (let k = 0; k < D; k++, o++) s += F[o] * F[o]; nrm[j] = 1 / Math.sqrt(s || 1); } speed(); }
     const best = []; let lim = -1;
+    if (fast) { let mx = 0; for (const v of f) mx = Math.max(mx, Math.abs(v)); const g = 127 / (mx || 1); for (let k = 0; k < D; k++) fast.q[k] = Math.round(f[k] * g); fast.dot(0, D, fast.at, N);
+      for (let j = 0; j < N; j++) { const s = fast.o[j] * nrm[j] / g; if (s > lim) { best.push([s, j]); best.sort((a, b) => b[0] - a[0]); if (best.length > top) best.pop(); if (best.length === top) lim = best[top - 1][0]; } }
+      return best; }
     for (let j = 0, o = 0; j < N; j++, o += D) {
       let s = 0; for (let k = 0; k < D; k += 4) s += f[k] * F[o + k] + f[k + 1] * F[o + k + 1] + f[k + 2] * F[o + k + 2] + f[k + 3] * F[o + k + 3];
       s *= nrm[j]; if (s > lim) { best.push([s, j]); best.sort((a, b) => b[0] - a[0]); if (best.length > top) best.pop(); if (best.length === top) lim = best[top - 1][0]; }
@@ -50,7 +56,21 @@ const Recog = (() => {
     [hier, k3, k5, e, b].forEach(m => m.delete()); return out;
   }
   function warp(src, q, w, h) { const a = cv.matFromArray(4, 1, cv.CV_32FC2, q.flat()), b = cv.matFromArray(4, 1, cv.CV_32FC2, [0, 0, w, 0, w, h, 0, h]), M = cv.getPerspectiveTransform(a, b), o = new cv.Mat(); cv.warpPerspective(src, o, M, new cv.Size(w, h), cv.INTER_LINEAR, cv.BORDER_REPLICATE, new cv.Scalar()); [a, b, M].forEach(m => m.delete()); return o; }
-  function look(src, q) { const big = warp(src, q, W * 2, H * 2), s = new cv.Mat(); cv.resize(big, s, new cv.Size(W, H), 0, 0, cv.INTER_AREA); const f = describe(s.data); big.delete(); s.delete(); return f; }
+  // Verkleinerungen des Fotos: jede Karte wird aus der Stufe gelesen, in der sie knapp größer als die Merkmalsvorlage ist
+  function steps(m) { const l = []; let a = m; for (let k = 1; ; k /= 2) { l.push({ k, w: a.cols, h: a.rows, d: a.data.slice() }); if (Math.min(a.cols, a.rows) < 300) break; const b = new cv.Mat(); cv.resize(a, b, new cv.Size(a.cols >> 1, a.rows >> 1), 0, 0, cv.INTER_AREA); if (a !== m) a.delete(); a = b; } if (a !== m) a.delete(); return l; }
+  const px = new Uint8ClampedArray(W * H * 4);
+  function look(st, q) {
+    const cw = Math.min(dist(q[0], q[1]), dist(q[3], q[2])); let L = st[0]; for (const l of st) if (cw * l.k >= W * 1.15) L = l;
+    const { w, h, d } = L, sx = w / st[0].w, sy = h / st[0].h, [p0, p1, p2, p3] = q.map(p => [p[0] * sx, p[1] * sy]);
+    // Projektion vom Einheitsquadrat auf das Viereck
+    const ax = p1[0] - p2[0], ay = p1[1] - p2[1], bx = p3[0] - p2[0], by = p3[1] - p2[1], cx = p0[0] - p1[0] + p2[0] - p3[0], cy = p0[1] - p1[1] + p2[1] - p3[1], z = ax * by - bx * ay || 1e-9, g = (cx * by - bx * cy) / z, k = (ax * cy - cx * ay) / z;
+    const a = p1[0] - p0[0] + g * p1[0], b = p3[0] - p0[0] + k * p3[0], c = p1[1] - p0[1] + g * p1[1], e = p3[1] - p0[1] + k * p3[1];
+    for (let y = 0, o = 0; y < H; y++) { const v = (y + .25) / H; for (let x = 0; x < W; x++, o += 4) { const u = (x + .25) / W, n = 1 / (g * u + k * v + 1);
+      let X = (a * u + b * v + p0[0]) * n, Y = (c * u + e * v + p0[1]) * n; X = X < 0 ? 0 : X > w - 1.001 ? w - 1.001 : X; Y = Y < 0 ? 0 : Y > h - 1.001 ? h - 1.001 : Y;
+      const xi = X | 0, yi = Y | 0, fx = X - xi, fy = Y - yi, i = (yi * w + xi) * 4, j = i + w * 4, A = (1 - fx) * (1 - fy), B = fx * (1 - fy), C = (1 - fx) * fy, E = fx * fy;
+      px[o] = d[i] * A + d[i + 4] * B + d[j] * C + d[j + 4] * E; px[o + 1] = d[i + 1] * A + d[i + 5] * B + d[j + 1] * C + d[j + 5] * E; px[o + 2] = d[i + 2] * A + d[i + 6] * B + d[j + 2] * C + d[j + 6] * E; } }
+    return describe(px);
+  }
   const turn = (q, n) => q.map((_, i) => q[(i + n) % 4]);
   // rgba: {width,height,data}. Ergebnis: [{q: Ecken im Foto (oben links, im Uhrzeigersinn, Karte aufrecht), top: [[Ähnlichkeit, Motivnummer]…]}]
   function find(img, note = () => {}) {
@@ -61,17 +81,32 @@ const Recog = (() => {
     Q = Q.map(q => q.map(p => [p[0] * up, p[1] * up])); if (!Q.length) { const w = mid2.cols, h = mid2.rows; const cw = Math.min(w * .8, h * .8 * RATIO), c = [w / 2, h / 2]; Q.push([[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => [c[0] + a * cw / 2, c[1] + b * cw / RATIO / 2])); }
     // fast gleiche Rechtecke zusammenfassen
     const uq = []; for (const q of Q.sort((a, b) => area(b) - area(a))) { const t = Math.sqrt(area(q)) * .012; if (!uq.some(u => q.every((p, i) => dist(p, u[i]) < t))) uq.push(q); }
-    const hits = [], sure = [], within = (p, q) => { let s = 0; for (let i = 0; i < 4; i++) { const a = q[i], b = q[(i + 1) % 4], z = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]); s += z > 0 ? 1 : -1; } return Math.abs(s) === 4; }; let done = 0;
-    for (const q of uq) { if (++done % 8 === 0) note(done / uq.length); if (sure.some(k => within(mid(q), k))) continue; let best = null;
-      for (const k of [[1, 1], [1.07, 1.05]]) for (const r of [0, 2]) { const qq = turn(grow(q, ...k), r), top = search(look(mid2, qq), 3); if (!best || top[0][0] > best.top[0][0]) best = { q: qq, top }; }
+    const st = steps(mid2), MW = mid2.cols, MH = mid2.rows; mid2.delete(); const hits = [], sure = [], within = (p, q) => { let s = 0; for (let i = 0; i < 4; i++) { const a = q[i], b = q[(i + 1) % 4], z = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]); s += z > 0 ? 1 : -1; } return Math.abs(s) === 4; }; let done = 0;
+    for (const q of uq) { if (++done % 8 === 0) note(.7 * done / uq.length); if (sure.some(k => within(mid(q), k))) continue; let best = null;
+      for (const k of [[1, 1], [1.07, 1.05]]) for (const r of [0, 2]) { const qq = turn(grow(q, ...k), r), top = search(look(st, qq), 3); if (!best || top[0][0] > best.top[0][0]) best = { q: qq, top }; }
       if (best.top[0][0] > .45) hits.push(best); if (best.top[0][0] > .86) sure.push(best.q); }
     hits.sort((a, b) => b.top[0][0] - a.top[0][0]); const keep = [];
     
     for (const h of hits) if (!keep.some(k => within(mid(h.q), k.q) || within(mid(k.q), h.q))) keep.push(h);
     const big = keep.filter(k => k.top[0][0] > .78).map(k => area(k.q)).sort((a, b) => a - b), ref = big[big.length >> 1];
-    // Ecken der Treffer nachziehen, bis die Ähnlichkeit nicht mehr steigt
-    for (const h of keep) for (const st of [.02, .008]) for (let i = 0; i < 4; i++) for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const w = dist(h.q[0], h.q[1]) * st, q = h.q.map((p, j) => j === i ? [p[0] + dx * w, p[1] + dy * w] : p), t = search(look(mid2, q), 3); if (t[0][0] > h.top[0][0]) { h.q = q; h.top = t; } }
-    const res = keep.filter(h => h.top[0][0] > .78 || (h.top[0][0] > .6 && (!ref || (area(h.q) > ref * .7 && area(h.q) < ref * 1.45)))).map(h => ({ q: h.q.map(p => [p[0] / s2, p[1] / s2]), top: h.top })); mid2.delete(); return res;
+    // Ecken der Treffer nachziehen, bis die Ähnlichkeit nicht mehr steigt. Verglichen wird dabei nur mit den besten Motiven, das spart fast die ganze Zeit
+    const cos = (f, j) => { let s = 0; for (let k = 0, o = j * D; k < D; k++) s += f[k] * F[o + k]; return s * nrm[j]; }, near = (f, l) => Math.max(...l.map(t => cos(f, t[1])));
+    const tune = (h, sizes) => { for (const step of sizes) { let s = h.top[0][0]; const w = dist(h.q[0], h.q[1]) * step, go = q => { const v = near(look(st, q), h.top); if (v > s) { s = v; h.q = q; } };
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) go(h.q.map(p => [p[0] + dx * w, p[1] + dy * w]));
+      for (let i = 0; i < 4; i++) for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) go(h.q.map((p, j) => j === i ? [p[0] + dx * w, p[1] + dy * w] : p));
+      h.top = search(look(st, h.q), 3); } };
+    const need = keep.filter(k => k.top[0][0] > .5); need.forEach((h, n) => { note(.7 + .15 * n / need.length); tune(h, [.02, .008]); });
+    // Lücken neben sicheren Karten: dunkle Karten auf dunklem Grund haben keine sichtbare Kante, liegen aber meist im Raster der anderen
+    const safe = keep.filter(k => k.top[0][0] > .85), spots = [];
+    for (const k of safe) { const c = mid(k.q), u = [(k.q[1][0] + k.q[2][0] - k.q[0][0] - k.q[3][0]) / 2, (k.q[1][1] + k.q[2][1] - k.q[0][1] - k.q[3][1]) / 2], v = [(k.q[3][0] + k.q[2][0] - k.q[0][0] - k.q[1][0]) / 2, (k.q[3][1] + k.q[2][1] - k.q[0][1] - k.q[1][1]) / 2];
+      for (const [a, b] of [[1.08, 0], [-1.08, 0], [0, 1.06], [0, -1.06]]) { const d = [u[0] * a + v[0] * b, u[1] * a + v[1] * b], m = [c[0] + d[0], c[1] + d[1]], w = Math.hypot(...u);
+        if (m[0] < w * .4 || m[1] < w * .4 || m[0] > MW - w * .4 || m[1] > MH - w * .4) continue;
+        if (keep.some(o => o.top[0][0] > .6 && dist(mid(o.q), m) < w * .75) || spots.some(o => dist(o.m, m) < w * .07)) continue; spots.push({ m, q: k.q.map(p => [p[0] + d[0], p[1] + d[1]]), w }); } }
+    spots.slice(0, 24).forEach((sp, n) => { note(.85 + .1 * n / Math.min(24, spots.length)); if (keep.some(k => k.top[0][0] > .6 && within(sp.m, k.q))) return;
+      let best = null; for (const dy of [0, -.08, .08]) for (const dx of [0, -.08, .08]) { const q = sp.q.map(p => [p[0] + dx * sp.w, p[1] + dy * sp.w]), top = search(look(st, q), 3); if (!best || top[0][0] > best.top[0][0]) best = { q, top }; }
+      if (best.top[0][0] < .42) return; tune(best, [.04, .02]); tune(best, [.02, .008]); if (best.top[0][0] < .86) return;
+      for (let i = keep.length; i--;) if (within(mid(keep[i].q), best.q) || within(mid(best.q), keep[i].q)) { if (keep[i].top[0][0] >= best.top[0][0]) return; keep.splice(i, 1); } keep.push(best); });
+    const res = keep.filter(h => h.top[0][0] > .78 || (h.top[0][0] > .7 && (!ref || (area(h.q) > ref * .7 && area(h.q) < ref * 1.45)))).map(h => ({ q: h.q.map(p => [p[0] / s2, p[1] / s2]), top: h.top })); return res;
   }
   return { init, find, describe, search, warp };
 })();
