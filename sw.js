@@ -1,7 +1,18 @@
 // Hält das Programm offline bereit. Die App-Dateien kommen aus dem Speicher und werden bei neuer Version im Ganzen ausgetauscht,
 // Kartenbilder werden beim ersten Ansehen behalten (die letzten 3000).
-const V = '69b9ccc36bf6', APP = 'app-' + V, BILD = 'bilder', FILES = ["./", "app.js", "data/cards.csv", "data/ersatz.csv", "data/feat.bin", "data/fertig.csv", "data/gruppen.bin", "data/ids.bin", "data/meta.json", "data/prints.csv", "data/proj.bin", "data/sets.csv", "data/texts.csv", "decks.js", "fonts/grenze-latin-ext.woff2", "fonts/grenze-latin.woff2", "fonts/instrument-sans-latin-ext.woff2", "fonts/instrument-sans-latin.woff2", "fonts/keyrune.css", "fonts/keyrune.woff2", "fonts/mana.css", "fonts/mana.woff2", "icon-180.png", "icon-192.png", "icon-512.png", "images.js", "lib/opencv.js", "logic.js", "manifest.webmanifest", "recog.js", "solo.js", "style.css", "worker.js"];
-addEventListener('install', e => e.waitUntil((async () => { const c = await caches.open(APP); await c.addAll(FILES.map(f => new Request(f, { cache: 'reload' }))); await skipWaiting(); })()));
+const V = 'a52a8f6e9724', APP = 'app-' + V, BILD = 'bilder', FILES = {"app.js": "a9f146902f49d0a6276d", "data/cards.csv": "e22a1dd57b0c1db576a3", "data/ersatz.csv": "0104833e0a3ee9ff080b", "data/feat.bin": "69330d4bd3c715a008ae", "data/fertig.csv": "6c85f6ea9c650e93c021", "data/gruppen.bin": "e846a09d624ff5baa700", "data/ids.bin": "5e46e959fb3fcc4b13df", "data/meta.json": "4cda125c8ff886517fd7", "data/prints.csv": "c99586417998c59c23c1", "data/proj.bin": "4619b39c327e199c09e1", "data/sets.csv": "f939e60654b7ed2d02ff", "data/texts.csv": "90a14fc864d239694c6d", "decks.js": "30e24ffd2e78e6ffaf97", "fonts/grenze-latin-ext.woff2": "988af48a87aeec01bb55", "fonts/grenze-latin.woff2": "389cf92f25e05980e29b", "fonts/instrument-sans-latin-ext.woff2": "c4fcfea41f2c1cfeea92", "fonts/instrument-sans-latin.woff2": "2ee17598a98d8a59e4df", "fonts/keyrune.css": "cb99bd3a9d4116ccc808", "fonts/keyrune.woff2": "87b805e687c078e41045", "fonts/mana.css": "801721f19c60907831e8", "fonts/mana.woff2": "40b95cc8d3ffd0c27c86", "icon-180.png": "9e91e0062cf48957dd51", "icon-192.png": "178a6ffcaedf0274cd7f", "icon-512.png": "0b702c1e671b20768955", "images.js": "c6cfc050b32c68011f99", "./": "3e3d26097ce001fe790a", "lib/opencv.js": "bd0c3e6448043de04f6a", "logic.js": "2aa470890eb87363bcf1", "manifest.webmanifest": "53304fe4ae54c1d639b2", "recog.js": "769bfbd0a96613d80065", "solo.js": "1d9796c9ba2d2f61508a", "style.css": "f572eb725846e8ffc90e", "worker.js": "1161aae776f72c2a190d"};
+// Beim Aktualisieren wird nur geladen, was sich geändert hat: unveränderte Dateien (gleiche Prüfsumme) kommen aus der bisherigen Fassung.
+// Schon Geladenes bleibt liegen, damit ein unterbrochenes Update beim nächsten Mal dort weitermacht.
+const hash = async r => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await r.arrayBuffer())), x => x.toString(16).padStart(2, '0')).join('').slice(0, 20);
+async function holen(c, alt, f, soll) {
+  for (const o of [c, ...alt]) { const r = await o.match(f); if (r && await hash(r.clone()) === soll) { if (o !== c) await c.put(f, r); return; } }
+  for (let n = 0; ; n++) { const r = await fetch(new Request(f, { cache: n ? 'reload' : 'no-cache' })); if (r.ok && await hash(r.clone()) === soll) return c.put(f, r); if (n > 1) throw Error('Update unvollständig: ' + f); await new Promise(r => setTimeout(r, 3000)); }
+}
+addEventListener('install', e => e.waitUntil((async () => {
+  const c = await caches.open(APP), alt = await Promise.all((await caches.keys()).filter(k => k.startsWith('app-') && k !== APP).map(k => caches.open(k)));
+  for (const [f, h] of Object.entries(FILES)) await holen(c, alt, f, h);
+  await skipWaiting();
+})()));
 addEventListener('activate', e => e.waitUntil((async () => { for (const k of await caches.keys()) if (k.startsWith('app-') && k !== APP) await caches.delete(k); await clients.claim(); })()));
 let n = 0;
 async function bild(req, e) {

@@ -153,11 +153,22 @@ window.Solo = (() => {
     return d.list.split(';').flatMap(g => { const i = g.indexOf(' '), set = g.slice(0, i); return g.slice(i + 1).split(',').map(x => { const m = x.match(/^(.*?)(?:\*(\d+))?(!)?$/); return { set, cn: m[1], q: +(m[2] ?? 1), f: !!m[3] }; }); });
   }
   // ---------- iPhone: offline bereithalten und zum Home-Bildschirm führen ----------
-  if (location.protocol.startsWith('http')) navigator.serviceWorker?.register('sw.js').catch(e => console.warn('Offline', e));
+  // Eine neue Fassung wird im Hintergrund geladen. Neu gestartet wird erst, wenn man es antippt.
+  const FASSUNG = '23.12.2026, 23:26', web = location.protocol.startsWith('http') && !!navigator.serviceWorker; let reg = null, neuDa = false; const hear = [];
+  if (web) {
+    let had = !!navigator.serviceWorker.controller; navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { neuDa = true; hear.forEach(f => f()); } had = true; });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => { reg = r; }).catch(e => console.warn('Offline', e));
+    let last = Date.now(); const look = () => { if (document.visibilityState === 'visible' && Date.now() - last > 6e4) { last = Date.now(); reg?.update().catch(() => {}); } }; document.addEventListener('visibilitychange', look); setInterval(look, 18e5);
+  }
+  // Ergebnis: 'neu' = bereit zum Neustart, 'aktuell' = nichts Neues
+  async function checkApp() {
+    if (neuDa) return 'neu'; reg ??= await navigator.serviceWorker.getRegistration(); if (!reg) throw Error('kein Dienst'); await reg.update(); const w = reg.installing ?? reg.waiting; if (!w) return neuDa ? 'neu' : 'aktuell';
+    await new Promise((ok, no) => { const f = () => w.state === 'activated' ? ok() : w.state === 'redundant' && no(Error('Update')); w.addEventListener('statechange', f); f(); }); neuDa = true; hear.forEach(f => f()); return 'neu';
+  }
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   if (ios && !navigator.standalone && !matchMedia('(display-mode: standalone)').matches && location.hostname !== 'localhost' || /[?&]anleitung/.test(location.search)) {
     const d = document.createElement('dialog'); d.className = 'home'; d.innerHTML = `<div class="hd"><h2>Als App ablegen</h2></div><div class="d"><img src="icon-180.png" alt="" width="84" height="84"><p>Leg den Kartensammler auf deinen Home-Bildschirm. Dann startet er im Vollbild und ohne Browser.</p><ol><li>Tippe in Safari auf <b>Teilen</b>. Fehlt das Zeichen, tippe zuerst auf die drei Punkte.</li><li>Wähle <b>Zum Home-Bildschirm</b>.</li><li>Lass <b>Als Web-App öffnen</b> an und tippe auf <b>Hinzufügen</b>.</li></ol><p class="soft">Trag deine Karten erst dort ein. Safari und die App auf dem Home-Bildschirm speichern getrennt.</p><button class="btn">Nur ansehen</button></div>`;
     d.querySelector('button').onclick = () => d.remove(); document.body.append(d); d.showModal(); d.querySelector('button').blur();
   }
-  return { tables, texts, idOf, img, photo, backup, restore, update, due, scan, warm, keep, kept, decks, newDecks, deckCards, stand: s => [neu.stand, s].sort().pop() };
+  return { tables, texts, idOf, img, photo, backup, restore, update, due, scan, warm, keep, kept, decks, newDecks, deckCards, fassung: FASSUNG, web, checkApp, onUpdate: f => { hear.push(f); if (neuDa) f(); }, updated: () => neuDa, stand: s => [neu.stand, s].sort().pop() };
 })();

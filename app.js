@@ -124,7 +124,7 @@ let tt;
 function toast(msg, undo, label = 'Rückgängig') {
   const t = $('#toast'); t.textContent = msg; t.hidden = false;
   if (undo) { const b = document.createElement('button'); b.textContent = label; b.onclick = () => { t.hidden = true; Promise.resolve(undo()).catch(failed); }; t.append(b); }
-  clearTimeout(tt); tt = setTimeout(() => t.hidden = true, undo ? 8000 : 4500);
+  clearTimeout(tt); tt = setTimeout(() => t.hidden = true, label === 'Starten' ? 30000 : undo ? 8000 : 4500);
 }
 
 // ---------- Ansichten ----------
@@ -258,6 +258,7 @@ function vExport() {
   const r = db ? L.filter(db, entries, S.f) : [], part = r.length !== entries.length;
   return `<div class="wrap slim"><h1 class="ttl">Export</h1>${status()}${!db ? '' : entries.length ? `<p class="lede">${cardsN(L.totals(entries).n)} für ${eur(L.totals(entries).eur)}</p>${part ? `<label class="tick"><input type="checkbox" id="x-part"><span>Nur die ${nf(r.length)} gerade gefilterten Einträge</span></label>` : ''}<div>${[['excel', 'Tabelle für Excel', 'Alle Infos mit Preisen'], ['import', 'Moxfield und Archidekt', 'Datei zum Hochladen'], ['text', 'Einfache Liste', 'Eine Karte pro Zeile']].map(([k, t, s]) => `<div class="out"><div><b>${t}</b><small>${s}</small></div><div class="acts">${downloads ? `<button class="btn go" data-act="xs" data-v="${k}">Speichern</button>` : ''}<button class="btn" data-act="xc" data-v="${k}">Kopieren</button></div></div>`).join('')}</div>` : '<p class="lede">Deine Sammlung ist noch leer. Scanne zuerst ein paar Karten.</p>'}
   ${db ? `<section class="band"><h2>Karten und Preise</h2><p>Stand: <b>${esc(age())}</b>. ${nf(db.prints.length)} Karten aus ${nf(db.sets.size)} Sets, Preise von Cardmarket über Scryfall.${solo ? ' Wo Cardmarket keinen Preis hat, steht ein aus dem US-Preis geschätzter Wert mit „ca.“.' : ''}</p>${solo ? updBox() : stale() ? '<div class="note bad"><p>Die tägliche Aktualisierung hängt. Die Preise können veraltet sein.</p></div>' : '<p class="soft">Preise und neue Sets werden einmal am Tag aktualisiert.</p>'}</section>` : ''}
+  ${solo ? `<section class="band"><h2>App</h2><p>Fassung vom <b>${esc(solo.fassung)} Uhr</b></p>${solo.web ? `<div class="acts"><button class="btn ${solo.updated() ? 'go' : ''}" id="b-app" data-act="appup">${solo.updated() ? 'Neue Fassung starten' : 'Nach neuer Fassung suchen'}</button></div>` : ''}</section>` : ''}
   ${solo ? `<section class="band"><h2>Sichern und übertragen</h2><p>Deine Sammlung liegt nur auf diesem Gerät. Mit der Sicherungsdatei überträgst du sie auf ein anderes. Beim Einspielen wird zusammengeführt, bei jeder Karte zählt der neuere Stand. Auch die Excel-Tabelle aus der Claude-Fassung lässt sich einspielen.</p><div class="acts"><button class="btn go" id="b-bak" data-act="backup">Sicherung speichern</button><button class="btn" id="b-res" data-act="restore">Datei einspielen</button></div></section>` : ''}
   ${inst === 'available' ? `<section class="band"><h2>Auf diesem PC</h2><button class="btn go" id="b-inst" data-act="install">Als App installieren</button></section>` : ''}
   <p class="soft fine">Inoffizielle Fan-App, nicht von Wizards of the Coast. Kartenbilder © Wizards of the Coast, bereitgestellt von Scryfall. Symbole: Mana und Keyrune von Andrew Gioia.</p></div>`;
@@ -436,11 +437,15 @@ async function scan(files) {
   else { badge(); const n = S.review.length - before; if (n > 0) toast(`${cardsN(n)} erkannt`, () => { deal = true; go('scannen'); }, 'Ansehen'); else if (scanErr) toast(scanErr); }
 }
 let queue = [];
+// Neustart mit der neuen Fassung: Sammlung und erkannte Karten liegen im Gerätespeicher, ein laufender Scan wird nicht unterbrochen
+async function restart() { if (busy) return toast('Erst läuft noch der Scan zu Ende. Tippe danach unter Export auf Neue Fassung starten.'); if (keptJob) await keptJob; location.reload(); }
+let keptJob = null;
+solo?.onUpdate(() => { if (S.view === 'export') render(); toast('Neue Fassung ist bereit', restart, 'Starten'); });
 // Erkannte, noch nicht übernommene Karten überstehen auch Schließen und Aktualisieren der App
 let kept = '', keepReady = false;
 function keepReview(now) {
   if (!solo || !keepReady) return; const sig = JSON.stringify(S.review.map(r => [r.pi, r.on, r.f, r.l, r.q, r.why, r.url])); if (sig === kept) return; kept = sig;
-  solo.keep(S.review.map(({ url, pi, geo, ...r }) => ({ ...r, at: pi != null ? db.prints[pi].set + '/' + L.normCn(db.prints[pi].cn) : null }))).catch(e => console.warn('Ziehung', e));
+  keptJob = solo.keep(S.review.map(({ url, pi, geo, ...r }) => ({ ...r, at: pi != null ? db.prints[pi].set + '/' + L.normCn(db.prints[pi].cn) : null }))).catch(e => console.warn('Ziehung', e));
 }
 async function loadReview() {
   if (!solo || keepReady) return; const l = await solo.kept().catch(() => null) ?? []; if (keepReady) return;
@@ -545,6 +550,8 @@ const A = {
   dcopy: b => { const d = decks.find(x => x.id === b.dataset.v), k = L.checkDeck(db, d, L.ownedByCard(entries)); copy(k.list.map(x => `${x.qty} ${x.card.name}`).join('\n')); },
   dbuy: b => { const d = decks.find(x => x.id === b.dataset.v), k = L.checkDeck(db, d, L.ownedByCard(entries)); copy(k.list.filter(x => x.miss).map(x => `${x.miss} ${x.card.name}`).join('\n')); },
   ddel: b => { const d = decks.find(x => x.id === b.dataset.v), { id, ...doc } = d; if (store) store.doc('decks/' + id).delete().then(() => toast('Deck gelöscht', () => store.doc('decks/' + id).set(doc))).catch(failed); else { decks = decks.filter(x => x !== d); render(); } },
+  appup: async b => { if (solo.updated()) return restart(); b.disabled = true; b.textContent = 'Wird geprüft';
+    try { toast(await solo.checkApp() === 'aktuell' ? 'Du hast schon die neueste Fassung' : 'Neue Fassung ist bereit', solo.updated() ? restart : undefined, 'Starten'); } catch (e) { console.warn(e); toast('Das ging gerade nicht. Prüf deine Internetverbindung.'); } if (S.view === 'export') render(); },
   update: () => refresh(true), backup: () => solo.backup().catch(e => e?.code === 'declined' || toast('Speichern hat nicht geklappt.')),
   restore: () => { const i = Object.assign(document.createElement('input'), { type: 'file', accept: '.json,.csv,application/json,text/csv' }); i.onchange = () => i.files[0] && solo.restore(i.files[0], db).then(n => toast(n ? `${n === 1 ? 'Ein Eintrag' : nf(n) + ' Einträge'} übernommen` : 'Alles war schon auf diesem Stand')).catch(e => { console.warn(e); toast('Diese Datei passt nicht zum Kartensammler.'); }); i.click(); },
   install: () => desktop.install.request().then(s => { inst = s === 'installed' ? '' : inst; render(); }).catch(() => toast('Installieren geht hier nicht.')),
