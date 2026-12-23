@@ -12,7 +12,7 @@ const Logic = (() => {
     const sets = new Map(rows(setsT).map(r => [r[0], { code: r[0], name: r[1], date: r[2], type: r[3], sym: r[4] === '1', prints: [] }]));
     const byPrint = new Map(), byName = new Map();
     const prints = rows(printsT).map((r, i) => {
-      const p = { i, card: +r[0], set: r[1], cn: r[2], rar: r[3], eur: num(r[4]), eurf: num(r[5]), fin: r[6] };
+      const p = { i, card: +r[0], set: r[1], cn: r[2], rar: r[3], eur: num(r[4]), eurf: num(r[5]), fin: r[6], est: num(r[7] ?? ''), estf: num(r[8] ?? '') };
       cards[p.card].prints.push(p); sets.get(p.set)?.prints.push(p);
       byPrint.set(p.set + '/' + normCn(p.cn), p);
       return p;
@@ -87,9 +87,11 @@ const Logic = (() => {
     return { print: null, sure: false, why: 'Nicht gefunden' };
   }
 
-  const price = (p, foil) => p ? (foil ? p.eurf : p.eur) : null;
+  // Cardmarket hat immer Vorrang; nur wo dort kein Preis steht, zählt der geschätzte Ersatzpreis
+  const price = (p, foil) => p ? (foil ? p.eurf ?? p.estf : p.eur ?? p.est) ?? null : null;
+  const guess = (p, foil) => !!p && (foil ? p.eurf : p.eur) == null && price(p, foil) != null;
   const isBasic = c => /^Basic /.test(c.type);
-  const cheapest = c => c.prints.reduce((m, p) => { for (const v of [p.eur, p.eurf]) if (v != null && (m == null || v < m)) m = v; return m; }, null);
+  const cheapest = c => c.prints.reduce((m, p) => { for (const v of [p.eur, p.eurf]) if (v != null && (m == null || v < m)) m = v; return m; }, null) ?? c.prints.reduce((m, p) => { for (const v of [p.est, p.estf]) if (v != null && (m == null || v < m)) m = v; return m; }, null);
 
   function searchCards(db, q, limit = 30) {
     const n = norm(q); if (n.length < 2) return [];
@@ -141,8 +143,8 @@ const Logic = (() => {
   }
 
   const totals = es => es.reduce((t, e) => {
-    const v = price(e.print, e.f); t.n += e.q; if (v == null) t.none += e.q; else t.eur += v * e.q; return t;
-  }, { n: 0, eur: 0, none: 0 });
+    const v = price(e.print, e.f); t.n += e.q; if (guess(e.print, e.f)) t.est += e.q; if (v == null) t.none += e.q; else t.eur += v * e.q; return t;
+  }, { n: 0, eur: 0, none: 0, est: 0 });
 
   const cell = (v, sep) => { v = String(v ?? ''); return v.includes(sep) || /["\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
   const table = (rs, sep) => rs.map(r => r.map(v => cell(v, sep)).join(sep)).join('\r\n');
@@ -197,6 +199,6 @@ const Logic = (() => {
     return cs.filter(canLead).map(c => ({ card: c, fit: cs.filter(x => x !== c && !isBasic(x) && x.legal.includes('c') && [...x.ci].every(k => c.ci.includes(k))).length }))
       .sort((a, b) => b.fit - a.fit || (a.card.edh ?? 1e9) - (b.card.edh ?? 1e9));
   }
-  return { MAIN, refine, recentSets, norm, normCn, build, findCard, match, price, cheapest, isBasic, searchCards, filter, totals, exportAs, ownedByCard, checkDeck, commanders, TYPES, RAR, FORMATS, LANG, COND };
+  return { MAIN, refine, recentSets, norm, normCn, build, findCard, match, price, guess, cheapest, isBasic, searchCards, filter, totals, exportAs, ownedByCard, checkDeck, commanders, TYPES, RAR, FORMATS, LANG, COND };
 })();
 if (typeof module !== 'undefined') module.exports = Logic;

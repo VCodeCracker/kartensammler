@@ -66,7 +66,8 @@ window.Solo = (() => {
     const C = c.trimEnd().split('\n'), P = p.trimEnd().split('\n'), S = s.trimEnd().split('\n'); base = P.length - 1; extra = []; names = new Map(C.slice(1).map((l, i) => [l.slice(0, l.indexOf('\t')), i]));
     for (const [n, r] of Object.entries(neu.c)) if (names.has(n)) C[names.get(n) + 1] = r; else { names.set(n, C.length - 1); C.push(r); }
     const at = new Map(P.slice(1).map((l, i) => { const x = l.split('\t'); return [x[1] + '/' + x[2], i]; }));
-    for (const [k, v] of Object.entries(neu.p)) { const i = names.get(v[0]), j = k.indexOf('/'); if (i == null) continue; const l = [i, k.slice(0, j), k.slice(j + 1), v[1], v[2], v[3], v[4]].join('\t'); if (at.has(k)) P[at.get(k) + 1] = l; else { extra.push(v[5]); P.push(l); } }
+    for (const l of (await fetch('data/ersatz.csv').then(r => r.ok ? r.text() : '').catch(() => '')).split('\n')) { const i = l.indexOf('\t'), j = at.get(l.slice(0, i)); if (j != null) P[j + 1] += l.slice(i); }
+    for (const [k, v] of Object.entries(neu.p)) { const i = names.get(v[0]), j = k.indexOf('/'); if (i == null) continue; const l = [i, k.slice(0, j), k.slice(j + 1), v[1], v[2], v[3], v[4], v[6] ?? '', v[7] ?? ''].join('\t'); if (at.has(k)) P[at.get(k) + 1] = l; else { extra.push(v[5]); P.push(l); } }
     const si = new Map(S.map((l, i) => [l.slice(0, l.indexOf('\t')), i])); for (const [k, r] of Object.entries(neu.s)) si.has(k) ? S[si.get(k)] = r : S.push(r);
     return [C.join('\n'), P.join('\n'), S.join('\n')];
   }
@@ -79,11 +80,12 @@ window.Solo = (() => {
   let last = 0; const api = async (u, o) => { for (let i = 0; ; i++) { await wait(Math.max(0, last + 120 - Date.now())); last = Date.now(); const r = await fetch(u.startsWith('http') ? u : API + u, o); if (r.ok) return r.json(); if (r.status === 404) return null; if (i > 2) throw Error('Scryfall ' + r.status); await wait(r.status === 429 ? 30000 : 1500 * (i + 1)); } };
   const cl = s => String(s ?? '').replace(/[\t\r\n]+/g, ' ¶ ').trim(), ord = a => [...'WUBRG'].filter(x => a.includes(x)).join('');
   const SKIP = new Set(['token', 'double_faced_token', 'emblem', 'art_series', 'planar', 'scheme', 'vanguard']), FM = { commander: 'c', standard: 's', pioneer: 'p', modern: 'm', legacy: 'l', vintage: 'v', pauper: 'u' };
+  const est = (eur, usd) => eur || !usd ? '' : Math.max(.02, usd * .8).toFixed(2); // wie ersatz.py
   function eat(c, data) { // eine Scryfall-Karte, gleiche Regeln wie build_data.py
     if (SKIP.has(c.layout) || c.digital || ['token', 'memorabilia', 'minigame'].includes(c.set_type) || (c.lang !== 'en' && !data.byPrint.has(c.set + '/' + L.normCn(c.collector_number)))) return null;
     const fs = c.card_faces ?? [], j = k => c[k] ?? fs.map(f => f[k] ?? '').join(' // '), name = cl(c.layout === 'reversible_card' ? c.name.split(' // ')[0] : c.name), k = c.set + '/' + c.collector_number, isNew = !data.byPrint.has(c.set + '/' + L.normCn(c.collector_number));
     if (!names.has(name) || neu.c[name]) { const col = c.colors ?? [...new Set(fs.flatMap(f => f.colors ?? []))]; neu.c[name] = [name, neu.c[name]?.split('\t')[1] ?? '', cl(j('mana_cost').replace(/^( \/\/ )+|( \/\/ )+$/g, '')), c.cmc ?? fs[0]?.cmc ?? 0, cl(j('type_line')), ord(col), ord(c.color_identity ?? []), Object.entries(FM).filter(([f]) => ['legal', 'restricted'].includes(c.legalities?.[f])).map(x => x[1]).join(''), c.edhrec_rank ?? ''].join('\t'); neu.t[name] = cl(j('oracle_text')) || '-'; }
-    neu.p[k] = [name, c.rarity[0], c.prices?.eur ?? '', c.prices?.eur_foil ?? '', (c.finishes ?? []).map(f => f[0]).join(''), c.id];
+    neu.p[k] = [name, c.rarity[0], c.prices?.eur ?? '', c.prices?.eur_foil ?? '', (c.finishes ?? []).map(f => f[0]).join(''), c.id, est(c.prices?.eur, c.prices?.usd), est(c.prices?.eur_foil, c.prices?.usd_foil ?? c.prices?.usd_etched)];
     if (!data.sets.get(c.set)) neu.s[c.set] = [c.set, cl(c.set_name), neu.s[c.set] && neu.s[c.set].split('\t')[2] < c.released_at ? neu.s[c.set].split('\t')[2] : c.released_at, c.set_type, 0].join('\t');
     return isNew && c.image_status !== 'missing' && c.image_status !== 'placeholder' ? [k, c.id] : null;
   }
