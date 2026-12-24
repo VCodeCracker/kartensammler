@@ -3,20 +3,31 @@
 window.Solo = (() => {
   const API = 'https://api.scryfall.com', L = Logic, wait = ms => new Promise(r => setTimeout(r, ms));
   // ---------- Speicher ----------
-  const open = new Promise((ok, no) => { const r = indexedDB.open('kartensammler', 1); r.onupgradeneeded = () => { for (const s of ['sets', 'decks', 'bilder', 'intern']) r.result.createObjectStore(s); }; r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
-  const tx = async (s, mode, f) => { const d = await open; return new Promise((ok, no) => { const t = d.transaction(s, mode), r = f(t.objectStore(s)); t.oncomplete = () => ok(r?.result); t.onerror = t.onabort = () => no(t.error?.name === 'QuotaExceededError' ? { code: 'quota_exceeded' } : t.error); }); };
-  const get = (s, k) => tx(s, 'readonly', o => o.get(k)), put = (s, k, v) => tx(s, 'readwrite', o => o.put(v, k)), del = (s, k) => tx(s, 'readwrite', o => o.delete(k));
+  // „kartensammler“ gehört der Sammlung ohne Konto und den gemeinsamen Kartendaten (intern). Jedes Konto hat einen eigenen Speicher.
+  // Ist die Sammlung ohne Konto in ein Konto umgezogen, bleibt sie als Sicherung liegen und „ohne Konto“ beginnt leer in „kartensammler-gast“.
+  const openDB = name => new Promise((ok, no) => { const r = indexedDB.open(name, 1); r.onupgradeneeded = () => { for (const s of ['sets', 'decks', 'bilder', 'intern']) r.result.createObjectStore(s); }; r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+  const grund = openDB('kartensammler'), txIn = async (db, s, mode, f) => { const d = await db; return new Promise((ok, no) => { const t = d.transaction(s, mode), r = f(t.objectStore(s)); t.oncomplete = () => ok(r?.result); t.onerror = t.onabort = () => no(t.error?.name === 'QuotaExceededError' ? { code: 'quota_exceeded' } : t.error); }); };
+  const inBase = k => txIn(grund, 'intern', 'readonly', o => o.get(k)), who = inBase('konto').catch(() => null), nameOf = async k => k ? 'kartensammler-' + k.uid : await inBase('umgezogen').catch(() => null) ? 'kartensammler-gast' : 'kartensammler';
+  const open = who.then(nameOf).then(n => n === 'kartensammler' ? grund : openDB(n));
+  const tx = (s, mode, f) => txIn(s === 'intern' ? grund : open, s, mode, f);
+  const get = (s, k) => tx(s, 'readonly', o => o.get(k)), rawPut = (s, k, v) => tx(s, 'readwrite', o => o.put(v, k)), rawDel = (s, k) => tx(s, 'readwrite', o => o.delete(k));
   const all = async s => { const [k, v] = await Promise.all([tx(s, 'readonly', o => o.getAllKeys()), tx(s, 'readonly', o => o.getAll())]); return k.map((id, i) => [id, v[i]]); };
+  const change = (s, k, f) => tx(s, 'readwrite', o => { const r = o.get(k); r.onsuccess = () => { const n = f(r.result); if (n === null) o.delete(k); else if (n !== undefined) o.put(n, k); }; });
+  // Jede Änderung an Sammlung und Decks merkt sich das Konto für den Abgleich
+  let konto = null; const note = (s, k, gone) => (s === 'sets' || s === 'decks') && konto?.me ? konto.touch(s, k, gone).catch(e => console.warn('Abgleich', e)) : null;
+  const put = async (s, k, v) => { const r = await rawPut(s, k, v); await note(s, k); return r; }, del = async (s, k) => { const r = await rawDel(s, k); await note(s, k, true); return r; };
   const subs = { sets: [], decks: [] }, plain = v => v && typeof v === 'object' && !Array.isArray(v);
   const merge = (a, b) => { const o = { ...a }; for (const k in b) o[k] = plain(b[k]) ? merge(o[k] ?? {}, b[k]) : b[k]; return o; };
   const fire = async c => { const docs = (await all(c)).map(([id, d]) => ({ id, data: () => d })); subs[c].forEach(f => f({ docs, metadata: { fromCache: false } })); };
   // u = Zeitpunkt der letzten Änderung je Karte, damit sich PC und iPhone beim Zusammenführen nicht überschreiben
-  const stamp = (c, d) => { if (c === 'sets') for (const e of Object.values(d.cards ?? {})) e.u = Date.now(); return d; };
+  const stamp = (c, d) => { if (c === 'sets') for (const e of Object.values(d.cards ?? {})) e.u = Date.now(); else d.u = Date.now(); return d; };
   const db = {
+    // Mehrere Decks auf einmal speichern, damit die Anzeige nur einmal neu aufgebaut wird
+    setAll: async (c, l) => { for (const [i, d] of l) await put(c, i, stamp(c, structuredClone(d))); await fire(c); },
     doc: p => { const [c, i] = p.split('/'); return {
       get: async () => { const d = await get(c, i); return { exists: !!d, data: () => d }; },
       set: async d => { await put(c, i, stamp(c, structuredClone(d))); await fire(c); },
-      update: async d => { const n = stamp(c, structuredClone(d)); await tx(c, 'readwrite', o => { const r = o.get(i); r.onsuccess = () => o.put(merge(r.result ?? {}, n), i); }); await fire(c); },
+      update: async d => { const n = stamp(c, structuredClone(d)); await tx(c, 'readwrite', o => { const r = o.get(i); r.onsuccess = () => o.put(merge(r.result ?? {}, n), i); }); await note(c, i); await fire(c); },
       delete: async () => { await del(c, i); await fire(c); } }; },
     collection: c => ({ onSnapshot: (f, bad) => { subs[c].push(f); fire(c).catch(bad); } })
   };
@@ -31,7 +42,7 @@ window.Solo = (() => {
     if (/iPhone|iPad/.test(navigator.userAgent) && navigator.canShare?.({ files: [f] })) { try { return await navigator.share({ files: [f] }); } catch (e) { throw { code: e.name === 'AbortError' ? 'declined' : 'fail' }; } }
     const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   }
-  window.claude = { use: async n => (await photos, { db, assets, downloads: { save: o => save(o.filename, o.data) } })[n] ?? null };
+  window.claude = { use: async n => ({ db, assets, downloads: { save: o => save(o.filename, o.data) } })[n] ?? null };
   navigator.storage?.persist?.().catch(() => {});
 
   // ---------- Sicherung ----------
@@ -65,15 +76,16 @@ window.Solo = (() => {
     neu = await get('intern', 'neu').catch(() => null) ?? neu; [ids, grp] = await Promise.all([fetch('data/ids.bin').then(r => r.arrayBuffer()).then(b => new Uint8Array(b)), fetch('data/gruppen.bin').then(r => r.arrayBuffer()).then(b => new Uint16Array(b))]);
     const C = c.trimEnd().split('\n'), P = p.trimEnd().split('\n'), S = s.trimEnd().split('\n'); base = P.length - 1; extra = []; names = new Map(C.slice(1).map((l, i) => [l.slice(0, l.indexOf('\t')), i]));
     for (const [n, r] of Object.entries(neu.c)) if (names.has(n)) C[names.get(n) + 1] = r; else { names.set(n, C.length - 1); C.push(r); }
-    const at = new Map(P.slice(1).map((l, i) => { const x = l.split('\t'); return [x[1] + '/' + x[2], i]; }));
+    const at = new Map(), luft = () => new Promise(r => setTimeout(r)); await luft(); for (let i = 1; i < P.length; i++) { const l = P[i], a = l.indexOf('\t') + 1, b = l.indexOf('\t', a), e = l.indexOf('\t', b + 1); at.set(l.slice(a, b) + '/' + l.slice(b + 1, e), i - 1); if (i % 15000 === 0) await luft(); }
     for (const l of (await fetch('data/ersatz.csv').then(r => r.ok ? r.text() : '').catch(() => '')).split('\n')) { const i = l.indexOf('\t'), j = at.get(l.slice(0, i)); if (j != null) P[j + 1] += l.slice(i); }
     for (const [k, v] of Object.entries(neu.p)) { const i = names.get(v[0]), j = k.indexOf('/'); if (i == null) continue; const l = [i, k.slice(0, j), k.slice(j + 1), v[1], v[2], v[3], v[4], v[6] ?? '', v[7] ?? ''].join('\t'); if (at.has(k)) P[at.get(k) + 1] = l; else { extra.push(v[5]); P.push(l); } }
     const si = new Map(S.map((l, i) => [l.slice(0, l.indexOf('\t')), i])); for (const [k, r] of Object.entries(neu.s)) si.has(k) ? S[si.get(k)] = r : S.push(r);
-    return [C.join('\n'), P.join('\n'), S.join('\n')];
+    return [C, P, S];
   }
   const texts = t => { const T = t.trimEnd().split('\n'); for (const [n, x] of Object.entries(neu.t)) T[names.get(n) + 1] = x; for (let i = 0; i < T.length; i++) T[i] ??= '-'; return T.join('\n'); };
   const hex = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
   const idOf = i => { if (i >= base) return extra[i - base] ?? null; const b = ids?.subarray(i * 16, i * 16 + 16); if (!b || !b.some(x => x)) return null; const h = Array.from(b, x => hex[x]).join(''); return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`; };
+  const hasId = i => { if (i >= base) return !!extra[i - base]; if (!ids) return false; for (let k = i * 16; k < i * 16 + 16; k++) if (ids[k]) return true; return false; };
   const img = (id, size) => `https://cards.scryfall.io/${size}/front/${id[0]}/${id[1]}/${id}.jpg`;
 
   // ---------- Aktualisieren ----------
@@ -132,7 +144,7 @@ window.Solo = (() => {
   }
   const warm = () => { if (!w) ask({ op: 'bereit' }).catch(() => {}); };
   // Erkannte Karten, die noch nicht in der Sammlung sind
-  const keep = async l => l.length ? put('intern', 'ziehung', await Promise.all(l.map(async ({ blob, ...r }) => ({ ...r, bild: await blob?.arrayBuffer() })))) : del('intern', 'ziehung'), kept = async () => (await get('intern', 'ziehung'))?.map(({ bild, ...r }) => ({ ...r, blob: bild && asBlob(bild) }));
+  const zk = who.then(k => k ? 'ziehung-' + k.uid : 'ziehung'), keep = async l => l.length ? put('intern', await zk, await Promise.all(l.map(async ({ blob, ...r }) => ({ ...r, bild: await blob?.arrayBuffer() })))) : del('intern', await zk), kept = async () => (await get('intern', await zk))?.map(({ bild, ...r }) => ({ ...r, blob: bild && asBlob(bild) }));
 
   // ---------- Deckstärke: Tabellen aus rollen.py, kombos.py und eich.js ----------
   let kraft = null;
@@ -140,6 +152,28 @@ window.Solo = (() => {
 
   // Deutscher Kartentext, wenn es einen Druck auf Deutsch gibt
   const german = async c => { const r = await api(`/cards/search?q=${encodeURIComponent(`!"${c.name.split(' // ')[0]}" lang:de`)}&unique=cards`), x = r?.data?.[0]; return x ? (x.printed_text ?? x.card_faces?.map(f => f.printed_text ?? '').filter(Boolean).join('\n')) || null : null; };
+
+  // ---------- Konto ----------
+  const kfg = window.KONTO?.apiKey ? window.KONTO : null; let gast = 0;
+  if (kfg) { konto = Konto(kfg, { raw: { get, put: rawPut, del: rawDel, all, change }, fire }); who.then(k => konto.start(k)); }
+  const kopie = async (von, nach) => { // ganze Sammlung in einen anderen Speicher legen, Vorhandenes wird zusammengeführt
+    const a = await openDB(von), b = await openDB(nach), lies = s => Promise.all([txIn(a, s, 'readonly', o => o.getAllKeys()), txIn(a, s, 'readonly', o => o.getAll())]);
+    for (const s of ['bilder', 'decks', 'sets']) { const [k, v] = await lies(s); await txIn(b, s, 'readwrite', o => { k.forEach((id, i) => { if (s === 'bilder') return o.put(v[i], id); if (s === 'sets') for (const e of Object.values(v[i].cards ?? {})) e.u ??= e.t ?? 1; else v[i].u ??= v[i].t ?? 1; const r = o.get(id); r.onsuccess = () => { const [n, neu] = konto.join(s[0], r.result, v[i]); if (neu) o.put(n, id); }; }); }); }
+  };
+  const loseKarten = async () => { if (await who) return 0; return (await all('sets')).reduce((n, [, d]) => n + Object.values(d.cards ?? {}).reduce((s, e) => s + (e.q > 0 ? e.q : 0), 0), 0); };
+  const account = kfg && {
+    get me() { return konto.me; }, get state() { return konto.state; }, get ok() { return konto.ok; }, get open() { return konto.open; }, say: konto.say, onState: konto.onState, sync: konto.sync, reset: konto.reset, loose: loseKarten,
+    // mit = Karten dieses Geräts ins Konto übernehmen. Das Original bleibt als Sicherung unangetastet liegen.
+    login: async (mail, pw, create, mit) => {
+      const alt = await nameOf(null), k = await konto.login(mail, pw, create), leer = alt === 'kartensammler-gast';
+      if (mit) { await kopie(alt, 'kartensammler-' + k.uid); await rawPut('intern', 'umziehen', { uid: k.uid }); const z = await get('intern', 'ziehung'); if (z) { await rawPut('intern', 'ziehung-' + k.uid, z); await rawDel('intern', 'ziehung'); }
+        if (leer) await rawPut('intern', 'gast-sicherung', { uid: k.uid, am: Date.now(), sets: Object.fromEntries(await all('sets')), decks: Object.fromEntries(await all('decks')) }); }
+      await konto.save();
+      if (mit && !leer) await rawPut('intern', 'umgezogen', { uid: k.uid, am: Date.now() }); if (mit && leer) { const d = await openDB(alt); for (const s of ['sets', 'decks', 'bilder']) await txIn(d, s, 'readwrite', o => o.clear()); }
+    },
+    logout: konto.logout, remove: async pw => { const uid = await konto.remove(pw); await kopie('kartensammler-' + uid, await nameOf(null)); }
+  };
+  if (kfg) who.then(async k => { const u = k && await get('intern', 'umziehen'); if (u?.uid === k?.uid && k) { await konto.markAll(); await rawDel('intern', 'umziehen'); konto.sync().catch(() => {}); } }).catch(e => console.warn('Umzug', e));
 
   // ---------- Fertige Decks: mitgeliefert (decks_bauen.js), neuere kommen von MTGJSON ----------
   const MJ = 'https://mtgjson.com/api/v5/'; let own = null;
@@ -162,7 +196,7 @@ window.Solo = (() => {
   }
   // ---------- iPhone: offline bereithalten und zum Home-Bildschirm führen ----------
   // Eine neue Fassung wird im Hintergrund geladen. Neu gestartet wird erst, wenn man es antippt.
-  const FASSUNG = '24.12.2026, 18:27', web = location.protocol.startsWith('http') && !!navigator.serviceWorker; let reg = null, neuDa = false; const hear = [];
+  const FASSUNG = '24.12.2026, 19:05', web = location.protocol.startsWith('http') && !!navigator.serviceWorker; let reg = null, neuDa = false; const hear = [];
   if (web) {
     let had = !!navigator.serviceWorker.controller; navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { neuDa = true; hear.forEach(f => f()); } had = true; });
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => { reg = r; }).catch(e => console.warn('Offline', e));
@@ -178,5 +212,5 @@ window.Solo = (() => {
     const d = document.createElement('dialog'); d.className = 'home'; d.innerHTML = `<div class="hd"><h2>Als App ablegen</h2></div><div class="d"><img src="icon-180.png" alt="" width="84" height="84"><p>Leg den Kartensammler auf deinen Home-Bildschirm. Dann startet er im Vollbild und ohne Browser.</p><ol><li>Tippe in Safari auf <b>Teilen</b>. Fehlt das Zeichen, tippe zuerst auf die drei Punkte.</li><li>Wähle <b>Zum Home-Bildschirm</b>.</li><li>Lass <b>Als Web-App öffnen</b> an und tippe auf <b>Hinzufügen</b>.</li></ol><p class="soft">Trag deine Karten erst dort ein. Safari und die App auf dem Home-Bildschirm speichern getrennt.</p><button class="btn">Nur ansehen</button></div>`;
     d.querySelector('button').onclick = () => d.remove(); document.body.append(d); d.showModal(); d.querySelector('button').blur();
   }
-  return { tables, texts, idOf, img, photo, backup, restore, update, due, scan, warm, keep, kept, decks, newDecks, deckCards, power, german, fassung: FASSUNG, web, checkApp, onUpdate: f => { hear.push(f); if (neuDa) f(); }, updated: () => neuDa, stand: s => [neu.stand, s].sort().pop() };
+  return { tables, texts, idOf, hasId, photos, img, photo, backup, restore, update, due, scan, warm, keep, kept, decks, newDecks, deckCards, power, german, account, fassung: FASSUNG, web, checkApp, onUpdate: f => { hear.push(f); if (neuDa) f(); }, updated: () => neuDa, stand: s => [neu.stand, s].sort().pop() };
 })();

@@ -57,7 +57,7 @@ async function loadData() {
   try {
     let [c, p, s, m, im, pk] = await Promise.all([get('cards'), get('prints'), get('sets'), fetch('data/meta.json').then(r => r.json()), solo ? '' : get('img').catch(() => ''), solo ? '' : get('pak').catch(() => '')]);
     if (solo) [c, p, s] = await solo.tables(c, p, s);
-    Img.index(im, pk); db = L.build(c, p, s); stand = m[0]?.stand ?? ''; if (solo) { stand = solo.stand(stand); setTimeout(() => solo.due(stand) && refresh(), 1500); }
+    Img.index(im, pk); const neu = await L.buildSoft(c, p, s); db = neu; dbNr++; starsC = null; stand = m[0]?.stand ?? ''; if (solo) { stand = solo.stand(stand); setTimeout(() => solo.due(stand) && refresh(), 1500); }
   } catch (e) { console.error(e); loadErr = 'Die Kartendatenbank konnte nicht geladen werden. Prüfe deine Internetverbindung.'; }
   rebuild(); if (db) loadReview();
 }
@@ -70,9 +70,12 @@ function rebuild() {
     const print = db?.byPrint.get(set + '/' + L.normCn(e.c)) ?? null;
     entries.push({ ...e, set, key, print, card: print ? db.cards[print.card] : db ? L.findCard(db, e.n) : null });
   }
-  if (db && entries.length) mem('wert', EUR.format(L.totals(entries).eur));
-  render();
+  calc = {}; if (db && entries.length) mem('wert', EUR.format(L.totals(entries).eur));
+  soonRender();
 }
+// Einmal je Änderung der Sammlung berechnen und merken
+let calc = {}, dbNr = 0; const once = (k, f) => calc[k] ??= f();
+let rq = 0; const soonRender = () => { if (document.hidden) return render(); rq ||= requestAnimationFrame(() => { rq = 0; render(); }); };
 
 // Eigenständige Fassung: Preise und neue Karten selbst holen
 let fresh = null, freshErr = '', freshTry = false;
@@ -137,11 +140,39 @@ function render() {
   badge(); keepReview();
   document.querySelectorAll('nav [data-v]').forEach(b => b.dataset.v === S.view ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   const act = document.activeElement, id = main.contains(act) ? act.id : '', pos = id && act.selectionStart;
-  main.className = 'v-' + S.view + (seen === S.view ? '' : ' fresh'); seen = S.view;
-  main.innerHTML = { sammlung: vColl, sets: vSets, scannen: vScan, decks: vDecks, export: vExport }[S.view]();
-  more();
-  if (id) { const e = document.getElementById(id); e?.focus({ preventScroll: true }); try { if (pos != null) e.setSelectionRange(pos, pos); } catch {} }
+  // Beim Wechsel bleibt die alte Ansicht samt geladener Bilder liegen und ist beim Zurückkommen sofort wieder da
+  if (seen !== S.view) { if (seen) pages[seen] = [...main.childNodes]; main.className = 'v-' + S.view + (pages[S.view] ? '' : ' fresh'); main.replaceChildren(...pages[S.view] ?? []); seen = S.view; }
+  paint(main, { sammlung: vColl, sets: vSets, scannen: vScan, decks: vDecks, export: vExport }[S.view]());
+  more(); stuck();
+  if (id && document.activeElement?.id !== id) { const e = document.getElementById(id); e?.focus({ preventScroll: true }); try { if (pos != null) e.setSelectionRange(pos, pos); } catch {} }
   save();
+}
+const pages = {}, stuck = () => { const b = $('#bar'); if (b) b.classList.toggle('stuck', b.getBoundingClientRect().top <= 1); };
+// Setzt neues HTML ein, fasst aber nur an, was sich wirklich geändert hat. Bilder, Rollposition, offene Auswahllisten und Eingaben bleiben so erhalten.
+function paint(el, html) { const t = document.createElement('template'); t.innerHTML = html; kids(el, t.content); }
+const keyN = n => n.nodeType !== 1 ? '' : n.id || (n.dataset.act ? [n.dataset.act, n.dataset.set, n.dataset.key ?? n.dataset.v ?? n.dataset.d ?? n.dataset.i].join('|') : '');
+function kids(a, b) {
+  const old = new Map(), want = new Set(); for (const n of b.children) { const k = keyN(n); if (k) want.add(k); }
+  for (const n of [...a.children]) { const k = keyN(n); if (k) want.has(k) && !old.has(k) ? old.set(k, n) : n.remove(); }
+  let cur = a.firstChild;
+  for (let n = b.firstChild, nx; n; n = nx) {
+    nx = n.nextSibling; const k = keyN(n); let m = k ? old.get(k) : cur && !keyN(cur) ? cur : null; if (k) old.delete(k);
+    if (m && (m.nodeName !== n.nodeName || m.dataset?.im !== n.dataset?.im)) { if (m === cur) cur = cur.nextSibling; m.remove(); m = null; }
+    if (!m) { a.insertBefore(n, cur); continue; }
+    if (m === cur) cur = cur.nextSibling; else a.insertBefore(m, cur);
+    node(m, n);
+  }
+  while (cur) { const n = cur.nextSibling; cur.remove(); cur = n; }
+}
+function node(a, b) {
+  if (a.nodeType !== 1) { if (a.data !== b.data) a.data = b.data; return; }
+  if (b.dataset.alt) return; // unverändert, siehe vDecks
+  for (const { name, value } of b.attributes) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+  for (const { name } of [...a.attributes]) if (!b.hasAttribute(name) && name !== 'style' && name !== 'data-s') a.removeAttribute(name);
+  if (a.dataset.im) return;
+  if (a.nodeName === 'INPUT') { if (a.type === 'checkbox') a.checked = b.checked; else if (a.type !== 'file' && a !== document.activeElement && a.value !== b.value) a.value = b.value; return; }
+  if (a.nodeName === 'TEXTAREA') return;
+  kids(a, b); if (a.nodeName === 'SELECT' && a.value !== b.value) a.value = b.value;
 }
 const status = () => (loadErr ? `<div class="note bad"><p>${loadErr}</p><button class="btn" data-act="reload">Noch einmal laden</button></div>` : !db ? `<div class="note"><p>Karten und Preise werden geladen</p><div class="prog"><i id="lp" style="width:${loadPct}%"></i></div></div>` : '') + (storeMsg ? `<div class="note bad"><p>${esc(storeMsg)}</p></div>` : '');
 const nFilter = () => { const f = S.f; return [f.type, f.rar, f.set, f.fmt, f.min, f.foil, f.dup, ...f.cols].filter(Boolean).length; };
@@ -161,7 +192,7 @@ function vColl() {
   if (!loaded && !storeMsg && !entries.length) return `<header class="stage"><div class="field"></div><div class="in"><div class="say"><h1 class="val">${esc(mem('wert') ?? 'Deine Sammlung')}</h1><p>wird geöffnet</p></div>${fan([], 3)}</div></header>`;
   if (!entries.length) { const s = stars(5);
     return `<header class="stage big">${field(s[0] && Img.of(null, s[0]), 'data-tint="root"')}<div class="in"><div class="say"><h1>Pack auf, Foto machen, fertig.</h1><p>Leg deine Karten nebeneinander und fotografiere sie. Die App trägt Set, Nummer und Preis für jede Karte ein.</p><div class="acts"><button class="btn go" id="e-scan" data-act="go" data-v="scannen">Karten scannen</button><button class="btn" id="e-add" data-act="manual">Von Hand suchen</button></div></div>${fan(s.map((p, n) => face(db.cards[p.card], p, { n })), 5)}</div></header><div class="wrap">${status()}${s.length ? `<section class="band"><h2>Neueste Sets</h2><div class="sets">${newSets().slice(0, wide.matches ? 8 : 6).map(x => setRow(x, new Map())).join('')}</div></section>` : ''}</div>`; }
-  const top = db ? L.filter(db, entries, { ...F0, sort: 'wert' }).filter((e, i, a) => a.findIndex(x => x.n === e.n) === i).slice(0, wide.matches ? 5 : 3) : [], b = top[0];
+  const top = once('top', () => { const was = new Set(); return db ? L.filter(db, entries, { ...F0, sort: 'wert' }).filter(e => was.size < 5 && !was.has(e.n) && was.add(e.n)) : []; }).slice(0, wide.matches ? 5 : 3), b = top[0];
   return `<header class="stage">${field(b && imE(b), 'data-tint="root"')}<div class="in"><div class="say"><h1 class="val" id="val">${db ? eur(t.eur) : esc(mem('wert') ?? '…')}</h1><p>${cardsN(t.n)}, ${nf(new Set(entries.map(e => e.card?.i ?? e.n)).size)} verschiedene. Preise von Cardmarket</p></div>
    ${fan(top.map((e, n) => tile(e, n, 'lead')), 3)}</div></header>
   <div class="wrap">${status()}<div class="bar" id="bar"><div class="row nw"><input type="search" id="q" enterkeyhint="search" placeholder="Karte, Typ oder Set suchen" aria-label="Sammlung durchsuchen" value="${esc(f.q)}"><button class="btn sq" id="b-more" data-act="filters" aria-label="Filter und Sortierung">${ic('filt')}<span class="txt-w">Filter</span><span id="nf">${nFilter() || ''}</span></button><button class="btn sq" id="v-l" data-act="mode" data-v="${S.list ? '' : 1}" aria-label="${S.list ? 'Als Bilder zeigen' : 'Als Liste zeigen'}">${ic(S.list ? 'grid' : 'list')}</button></div>
@@ -188,11 +219,12 @@ function results() {
 // Beim Scrollen kommen weitere Karten von selbst dazu.
 const pageIO = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { shown += 90; showRes(); } }, { rootMargin: '900px' });
 const more = () => { pageIO.disconnect(); const b = $('#b-page'); if (b) pageIO.observe(b); };
-const showRes = () => { const r = $('#res'); if (!r) return; r.innerHTML = results(); const n = $('#nf'); if (n) n.textContent = nFilter() || ''; more(); save(); };
+const showRes = () => { const r = $('#res'); if (!r) return; paint(r, results()); const n = $('#nf'); if (n) n.textContent = nFilter() || ''; more(); save(); };
 
-function ownedBySet() { const m = new Map(); for (const e of entries) { if (!m.has(e.set)) m.set(e.set, new Set()); m.get(e.set).add(L.normCn(e.c)); } return m; }
+const ownedBySet = () => once('sets', ownedSets);
+function ownedSets() { const m = new Map(); for (const e of entries) { if (!m.has(e.set)) m.set(e.set, new Set()); m.get(e.set).add(L.normCn(e.c)); } return m; }
 const newSets = () => { const day = new Date().toLocaleDateString('sv'); return [...db.sets.values()].filter(s => L.MAIN.has(s.type) && s.date <= day).sort((a, b) => b.date.localeCompare(a.date)); };
-const leadOf = s => s.lead ??= s.prints.filter(p => Img.has(p)).sort((a, b) => (b.eur ?? b.eurf ?? 0) - (a.eur ?? a.eurf ?? 0))[0] ?? s.prints[0];
+const leadOf = s => s.lead ??= s.prints.reduce((m, p) => Img.has(p) && (!m || (p.eur ?? p.eurf ?? 0) > (m.eur ?? m.eurf ?? 0)) ? p : m, null) ?? s.prints[0];
 function vSets() {
   const head = '<div class="wrap"><h1 class="ttl">Sets</h1>' + status();
   if (!db) return head + '</div>';
@@ -235,14 +267,27 @@ function vDecks() {
   const buy = solo ? '<button class="btn" id="d-buy" data-act="bought">Gekauftes Deck eintragen</button>' : '';
   if (!db) return head + '</div>';
   if (!entries.length && !solo) return `${head}<p class="lede">Sobald Karten in deiner Sammlung sind, findest du hier Decks, die du damit bauen kannst.</p><div class="acts"><button class="btn go" data-act="go" data-v="scannen">Karten scannen</button>${buy}</div></div>`;
-  const cmd = L.commanders(entries).slice(0, 8), owned = L.ownedByCard(entries);
+  const cmd = once('cmd', () => L.commanders(entries).slice(0, 8)), owned = once('own', () => L.ownedByCard(entries));
   return `${head}<div class="ask"><label class="f">Format<select id="d-fmt" data-d="fmt">${opts([...Object.entries(L.FORMATS), ['x', 'Freies Spiel, 60 Karten']], S.dq.fmt)}</select></label><label class="f grow">Wunsch (freiwillig)<input type="text" id="d-wish" data-d="wish" placeholder="Viele Drachen, höchstens 20 € dazu" value="${esc(S.dq.wish)}"></label>
   ${solo && S.dq.fmt === 'c' ? `<fieldset class="brs"><legend>Welches Bracket?</legend>${[[2, 'Battlecruiser'], [3, 'Clash'], [4, 'High-Power'], [5, 'Unlimited']].map(([n, t]) => `<button class="brb" data-act="br" data-v="${n}" aria-pressed="${S.dq.br.includes(n)}"><b>${n}</b><span>${t}</span></button>`).join('')}<p class="soft">${S.dq.br.length ? 'Du kannst mehrere antippen.' : 'Nichts angetippt heißt: egal.'}</p></fieldset>` : ''}
   <label class="tick"><input type="checkbox" id="d-miss" data-d="miss" ${S.dq.miss ? 'checked' : ''}><span>Auch Decks, für die mir noch Karten fehlen</span></label>
   ${solo && S.dq.miss ? `<label class="f">Für fehlende Karten höchstens<select id="d-money" data-d="money">${opts([['15', '15 €'], ['50', '50 €'], ['100', '100 €'], ['250', '250 €'], ['100000', 'Egal, Hauptsache stark']], S.dq.money)}</select></label>` : ''}
   ${deckBusy ? `<div class="note"><p>${esc(deckBusy.msg)}</p><div class="prog run"><i></i></div><button class="btn" id="d-stop" data-act="dstop">Abbrechen</button></div>` : `<button class="btn go" id="d-go" data-act="suggest" ${sample || solo ? '' : 'disabled'}>Decks vorschlagen</button>${buy}${sampleState === 'none' ? sampleNote() : ''}`}${deckErr ? `<div class="note bad"><p>${esc(deckErr)}</p></div>` : ''}</div>
-  ${decks.map(d => vDeck(d, owned)).join('')}
+  ${deckList(owned)}
   ${cmd.length ? `<section class="band"><h2>Deine möglichen Commander</h2><div class="cmds">${cmd.map(x => { const e = entries.find(e => e.card === x.card); return `<div class="cmd">${tile(e, 0)}<div><b>${esc(x.card.name)}</b><small>${x.fit} deiner Karten passen dazu</small><button class="btn" data-act="build" data-v="${esc(x.card.name)}" ${deckBusy || !(sample || solo) ? 'disabled' : ''}>Deck bauen</button></div></div>`; }).join('')}</div></section>` : ''}</div>`;
+}
+// Ein Deck wird nur neu gebaut, wenn sich daran, an seinen Preisen oder an den eigenen Karten darin etwas geändert hat, und nie alle auf einmal
+const built = new Map(), inside = new Map(); let deckT = 0;
+function deckList(owned) {
+  const t0 = performance.now(); let n = 0, rest = false;
+  const h = decks.map(d => {
+    const v = [d.id, d.t, d.u, dbNr].join(); let x = inside.get(d.id); if (x?.v !== v) inside.set(d.id, x = { v, l: [...new Set(d.cards.map(c => L.findCard(db, Array.isArray(c) ? c[1] : c.n)?.i))] });
+    const sig = v + '|' + !!kraft + x.l.map(i => owned.get(i) ?? 0), e = document.getElementById('dk-' + d.id), old = e && !e.classList.contains('soon');
+    if (old && built.get(d.id) === sig) return `<article id="dk-${esc(d.id)}" data-alt="1"></article>`;
+    if (n && performance.now() - t0 > 14) { rest = true; return old ? `<article id="dk-${esc(d.id)}" data-alt="1"></article>` : `<article class="deck soon" id="dk-${esc(d.id)}"><div class="field"></div><div class="dh"><h2>${esc(d.name)}</h2><p>wird geladen</p></div></article>`; }
+    n++; built.set(d.id, sig); return vDeck(d, owned);
+  }).join('');
+  clearTimeout(deckT); if (rest) deckT = setTimeout(() => S.view === 'decks' && render(), 30); return h;
 }
 const open = new Set();
 // Bracket und Stärke; die Tabellen dafür werden erst beim ersten Deck geladen
@@ -291,15 +336,32 @@ function vDeck(d, owned) {
   ${planBtn(d.id)}
   ${k.issues.length ? `<div class="note bad"><p>${esc(k.issues.slice(0, 6).join('. '))}${k.issues.length > 6 ? ` und ${k.issues.length - 6} weitere Punkte` : ''}.</p></div>` : ''}
   <details data-deck="${esc(d.id)}" ${open.has(d.id) ? 'open' : ''}><summary>Kartenliste ansehen</summary><ul>${k.list.map(x => `<li class="${x.miss ? 'miss' : ''}"><b>${x.qty}</b><span>${esc(x.card.name)}${x.cmd ? ' (Commander)' : ''}</span><span>${x.miss ? `${x.miss} ${x.miss > 1 ? 'fehlen' : 'fehlt'}, ${eur(x.each)}` : x.basic ? 'Standardland' : 'vorhanden'}</span></li>`).join('')}</ul></details>
-  <div class="acts"><button class="btn" data-act="dcopy" data-v="${esc(d.id)}">Liste kopieren</button><button class="btn" data-act="dbuy" data-v="${esc(d.id)}" ${miss ? '' : 'disabled'}>Fehlende kopieren</button><button class="btn bad" data-act="ddel" data-v="${esc(d.id)}">Löschen</button></div></div></article>`;
+  <div class="acts"><button class="btn" data-act="dcopy" data-v="${esc(d.id)}">Liste kopieren</button><button class="btn" data-act="dbuy" data-v="${esc(d.id)}" ${miss ? '' : 'disabled'}>Fehlende kaufen</button><button class="btn bad" data-act="ddel" data-v="${esc(d.id)}">Löschen</button></div></div></article>`;
 }
 
+// Konto: Anmelden, damit die Sammlung auf allen Geräten gleich ist
+const kontoSay = () => { const k = solo.account; return k.state === 'läuft' ? 'Wird abgeglichen' : k.state === 'netz' ? `Keine Verbindung.${k.open ? ' Neue Änderungen werden später abgeglichen.' : ''}` : k.state === 'abgelaufen' ? 'Deine Anmeldung ist abgelaufen. Melde dich ab und wieder an.' : k.state === 'fehler' ? 'Der Abgleich hat nicht geklappt. Die App versucht es weiter.' : k.ok ? `Abgeglichen um ${new Date(k.ok).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr` : 'Wird gleich abgeglichen'; };
+const kontoBand = () => { const k = solo?.account; if (!k) return ''; return `<section class="band" id="konto"><h2>Konto</h2>${k.me ? `<p>Angemeldet als <b>${esc(k.me.mail)}</b></p><p class="soft" id="k-st" role="status">${esc(kontoSay())}</p><div class="acts"><button class="btn go" id="b-sync" data-act="ksync">Jetzt abgleichen</button><button class="btn" data-act="kout">Abmelden</button><button class="btn bad" data-act="kdel">Konto löschen</button></div>` : `<p>Mit einem Konto siehst du deine Karten auf allen deinen Geräten, und jeder hat seine eigene Sammlung.</p><div class="acts"><button class="btn go" id="b-konto" data-act="konto" data-v="neu">Konto erstellen</button><button class="btn" id="b-login" data-act="konto">Anmelden</button></div>`}</section>`; };
+async function kontoSheet(neu, mail = '') {
+  const n = await solo.account.loose().catch(() => 0);
+  show(neu ? 'Konto erstellen' : 'Anmelden', `<form id="k-form" class="stack" data-neu="${neu ? 1 : ''}" novalidate><label class="f">E-Mail-Adresse<input type="email" id="k-mail" name="email" autocomplete="username" inputmode="email" autocapitalize="off" value="${esc(mail)}" required></label><label class="f">Passwort<input type="password" id="k-pw" name="password" autocomplete="${neu ? 'new-password' : 'current-password'}" required></label>${neu ? '<p class="soft">Mindestens 6 Zeichen. Nimm eins, das du sonst nirgends benutzt.</p>' : ''}
+  ${n ? `<label class="tick"><input type="checkbox" id="k-mit" ${neu ? 'checked' : ''}><span>Die ${cardsN(n)} auf diesem Gerät in ${neu ? 'das Konto' : 'mein Konto'} übernehmen</span></label>` : ''}<div id="k-err" role="alert"></div><button class="btn go" id="k-go" type="submit">${neu ? 'Konto erstellen' : 'Anmelden'}</button>
+  <div class="acts"><button class="btn" type="button" data-act="konto" data-v="${neu ? '' : 'neu'}">${neu ? 'Ich habe schon ein Konto' : 'Neues Konto erstellen'}</button>${neu ? '' : '<button class="btn" type="button" data-act="kpw">Passwort vergessen</button>'}</div><p class="soft fine">Gespeichert werden deine E-Mail-Adresse, deine Kartenliste und deine Decks bei Google Firebase. Fotos deiner Karten bleiben auf dem Gerät.</p></form>`, 'konto');
+}
+const kontoErr = (t, ok) => { const e = $('#k-err'); if (e) e.innerHTML = t ? `<div class="note ${ok ? '' : 'bad'}"><p>${esc(t)}</p></div>` : ''; };
+async function kontoGo() {
+  const f = $('#k-form'), b = $('#k-go'), neu = !!f.dataset.neu, was = b.textContent; if (b.disabled) return; kontoErr(''); if (!$('#k-mail').value.trim()) return kontoErr('Gib deine E-Mail-Adresse ein.'); if (!$('#k-pw').value) return kontoErr('Gib ein Passwort ein.');
+  b.disabled = true; b.textContent = neu ? 'Konto wird erstellt' : 'Wird angemeldet';
+  try { if (f.dataset.del) { await solo.account.remove($('#k-pw').value); } else await solo.account.login($('#k-mail').value, $('#k-pw').value, neu, !!$('#k-mit')?.checked); location.hash = f.dataset.del ? 'export' : 'sammlung'; location.reload(); }
+  catch (e) { console.warn('Konto', e.code, e.msg ?? ''); kontoErr(solo.account.say(e)); b.disabled = false; b.textContent = was; }
+}
 function vExport() {
   const r = db ? L.filter(db, entries, S.f) : [], part = r.length !== entries.length;
   return `<div class="wrap slim"><h1 class="ttl">Export</h1>${status()}${!db ? '' : entries.length ? `<p class="lede">${cardsN(L.totals(entries).n)} für ${eur(L.totals(entries).eur)}</p>${part ? `<label class="tick"><input type="checkbox" id="x-part"><span>Nur die ${nf(r.length)} gerade gefilterten Einträge</span></label>` : ''}<div>${[['excel', 'Tabelle für Excel', 'Alle Infos mit Preisen'], ['import', 'Moxfield und Archidekt', 'Datei zum Hochladen'], ['text', 'Einfache Liste', 'Eine Karte pro Zeile']].map(([k, t, s]) => `<div class="out"><div><b>${t}</b><small>${s}</small></div><div class="acts">${downloads ? `<button class="btn go" data-act="xs" data-v="${k}">Speichern</button>` : ''}<button class="btn" data-act="xc" data-v="${k}">Kopieren</button></div></div>`).join('')}</div>` : '<p class="lede">Deine Sammlung ist noch leer. Scanne zuerst ein paar Karten.</p>'}
   ${db ? `<section class="band"><h2>Karten und Preise</h2><p>Stand: <b>${esc(age())}</b>. ${nf(db.prints.length)} Karten aus ${nf(db.sets.size)} Sets, Preise von Cardmarket über Scryfall.${solo ? ' Wo Cardmarket keinen Preis hat, steht ein aus dem US-Preis geschätzter Wert mit „ca.“.' : ''}</p>${solo ? updBox() : stale() ? '<div class="note bad"><p>Die tägliche Aktualisierung hängt. Die Preise können veraltet sein.</p></div>' : '<p class="soft">Preise und neue Sets werden einmal am Tag aktualisiert.</p>'}</section>` : ''}
+  ${kontoBand()}
   ${solo ? `<section class="band"><h2>App</h2><p>Fassung vom <b>${esc(solo.fassung)} Uhr</b></p>${solo.web ? `<div class="acts"><button class="btn ${solo.updated() ? 'go' : ''}" id="b-app" data-act="appup">${solo.updated() ? 'Neue Fassung starten' : 'Nach neuer Fassung suchen'}</button></div>` : ''}</section>` : ''}
-  ${solo ? `<section class="band"><h2>Sichern und übertragen</h2><p>Deine Sammlung liegt nur auf diesem Gerät. Mit der Sicherungsdatei überträgst du sie auf ein anderes. Beim Einspielen wird zusammengeführt, bei jeder Karte zählt der neuere Stand. Auch die Excel-Tabelle aus der Claude-Fassung lässt sich einspielen.</p><div class="acts"><button class="btn go" id="b-bak" data-act="backup">Sicherung speichern</button><button class="btn" id="b-res" data-act="restore">Datei einspielen</button></div></section>` : ''}
+  ${solo ? `<section class="band"><h2>Sichern und übertragen</h2><p>${solo.account?.me ? 'Deine Sammlung liegt in deinem Konto und auf diesem Gerät. Eine Sicherungsdatei kannst du zusätzlich speichern.' : 'Deine Sammlung liegt nur auf diesem Gerät. Mit der Sicherungsdatei überträgst du sie auf ein anderes.'} Beim Einspielen wird zusammengeführt, bei jeder Karte zählt der neuere Stand. Auch die Excel-Tabelle aus der Claude-Fassung lässt sich einspielen.</p><div class="acts"><button class="btn go" id="b-bak" data-act="backup">Sicherung speichern</button><button class="btn" id="b-res" data-act="restore">Datei einspielen</button></div></section>` : ''}
   ${inst === 'available' ? `<section class="band"><h2>Auf diesem PC</h2><button class="btn go" id="b-inst" data-act="install">Als App installieren</button></section>` : ''}
   <p class="soft fine">Inoffizielle Fan-App, nicht von Wizards of the Coast. Kartenbilder © Wizards of the Coast, bereitgestellt von Scryfall. Symbole: Mana und Keyrune von Andrew Gioia.</p></div>`;
 }
@@ -307,15 +369,15 @@ function vExport() {
 // ---------- Dialoge ----------
 let cur = null, pickCb = null, sheet = '', back = null;
 function show(title, html, kind = '', o = {}) {
-  const keep = dlg.open && sheet === kind && kind ? dlg.scrollTop : o.top ?? 0; sheet = kind; back = o.back ?? null;
+  const keep = dlg.open && sheet === kind && kind ? dlg.scrollTop : o.top ?? 0, was = sheet; sheet = kind; back = o.back ?? null;
   dlg.className = o.cls ?? ''; if (!o.tint) { dlg.style.removeProperty('--h'); dlg.style.removeProperty('--c'); }
-  dlg.innerHTML = `<div class="hd">${back ? `<button data-act="back" aria-label="Zurück">${ic('prev')}</button>` : ''}<h2>${title}</h2><button data-act="close" aria-label="Schließen">${ic('x')}</button></div><div class="d">${html}</div>`;
+  const same = dlg.open && was === kind && kind, html1 = `<div class="hd">${back ? `<button data-act="back" aria-label="Zurück">${ic('prev')}</button>` : ''}<h2>${title}</h2><button data-act="close" aria-label="Schließen">${ic('x')}</button></div><div class="d">${html}</div>`; if (same) paint(dlg, html1); else dlg.innerHTML = html1;
   if (!dlg.open) { dlg.showModal(); dlg.querySelector('.hd button').blur(); document.documentElement.classList.add('lock'); } dlg.scrollTop = keep;
 }
 const calm = matchMedia('(prefers-reduced-motion:reduce)');
 // Die angetippte Karte wächst aus der Wand in die Detailansicht.
 function grow(btn, fn) {
-  const c = btn?.querySelector?.('.card'); if (!c || !document.startViewTransition || calm.matches || dlg.open) return fn();
+  const c = btn?.querySelector?.('.card'); if (!c || touch || !document.startViewTransition || calm.matches || dlg.open) return fn(); // am Handy öffnet sich der Bogen direkt, das ist flüssiger
   c.style.viewTransitionName = 'karte';
   const v = document.startViewTransition(() => { c.style.viewTransitionName = ''; fn(); const h = dlg.querySelector('.hero .card'); if (h) h.style.viewTransitionName = 'karte'; });
   v.finished.finally(() => { const h = dlg.querySelector('.hero .card'); if (h) h.style.viewTransitionName = ''; });
@@ -527,6 +589,21 @@ async function boughtTake(b) {
   } catch (e) { failed(e); b.disabled = false; }
 }
 
+// ---------- Fehlende Karten kaufen ----------
+// Cardmarket gibt Apps keinen Zugang zu den Angeboten der Verkäufer (Stand 24.12.2026). Den günstigsten Einkauf samt Versand
+// rechnet dort der Shopping Wizard aus, die App liefert ihm die Liste. Eine Wants-Liste fasst höchstens 150 Einträge.
+let buyL = [];
+function buySheet(id) {
+  const d = decks.find(x => x.id === id), k = L.checkDeck(db, d, L.ownedByCard(entries)), l = k.list.filter(x => x.miss), n = l.reduce((s, x) => s + x.miss, 0), one = l.length <= 150; if (!n) return;
+  buyL = []; for (let i = 0; i < l.length; i += 150) buyL.push(l.slice(i, i + 150).map(x => `${x.miss} ${x.card.name}`).join('\n'));
+  const go = t => `<a class="btn go" target="_blank" rel="noopener" data-act="bopen" href="https://www.cardmarket.com/de/Magic/Wants">${t}</a>`;
+  show('Fehlende Karten kaufen', `<div class="stack buy"><div class="row sp"><span class="price">${eur(k.cost)}</span><b>${cardsN(n)}</b></div><p class="soft">Etwa so viel kosten die Karten in ihrer günstigsten Ausgabe, ohne Versand.${k.noPrice ? ` ${cardsN(k.noPrice)} ohne Preis ${k.noPrice > 1 ? 'sind' : 'ist'} nicht eingerechnet.` : ''}</p>
+  ${one ? go('Liste kopieren und Cardmarket öffnen') : `<div class="acts">${buyL.map((_, i) => `<button class="btn" id="bw${i}" data-act="bcopy" data-v="${i}">Teil ${i + 1} kopieren</button>`).join('')}</div>${go('Cardmarket öffnen')}`}
+  <h3>Bei Cardmarket</h3><ol><li>Melde dich an und lege unter „Wants“ eine neue Liste an.</li><li>Füge dort die kopierte Liste als Deckliste ein und tippe auf Hinzufügen.${one ? '' : ' Für jeden Teil brauchst du eine eigene Liste.'}</li><li>Starte den <b>Shopping Wizard</b> und wähle den niedrigsten Preis („Reduce Price“). Er sucht die günstigste Zusammenstellung der Verkäufer.</li><li>Willst du möglichst alles von einem Verkäufer, wähle die wenigsten Sendungen („Reduce Shipments“).</li></ol>
+  <p class="soft fine">Prüf den Versand vor dem Bezahlen im Warenkorb. Stelle in der Liste deine Sprache und den Zustand ein, sonst sucht Cardmarket in allen.</p>${one ? '<button class="btn" id="bw0" data-act="bcopy" data-v="0">Nur die Liste kopieren</button>' : ''}
+  <details><summary>Liste ansehen</summary><ul>${l.map(x => `<li><b>${x.miss}</b><span>${esc(x.card.name)}</span><span>${eur(x.each)}</span></li>`).join('')}</ul></details></div>`, 'kaufen');
+}
+
 // ---------- Decks vorschlagen ----------
 async function suggest(cmd) {
   if (deckBusy || !(sample || solo)) return;
@@ -537,7 +614,7 @@ async function suggest(cmd) {
     let cs = [...own].map(([i, q]) => [db.cards[i], q]).filter(([c]) => !L.isBasic(c) && (fmt === 'x' || c.legal.includes(fmt)) && (!lead || [...c.ci].every(x => lead.ci.includes(x))));
     if (!cs.length && !(solo && S.dq.miss)) { deckErr = 'In deiner Sammlung ist noch keine Karte, die in diesem Format erlaubt ist.'; return; }
     let r;
-    if (solo) { await new Promise(r => setTimeout(r, 60)); if (fmt === 'c' && !lead && !S.dq.miss && !L.commanders(entries).length) { deckErr = 'Für ein Commander-Deck brauchst du eine legendäre Kreatur als Anführer, und in deiner Sammlung ist noch keine. Kreuze an, dass auch Karten fehlen dürfen.'; return; } const br = fmt === 'c' ? S.dq.br : [], P = br.length ? await solo.power() : null; r = { decks: Decks.build(db, entries, texts, { fmt, wish: S.dq.wish, only: !S.dq.miss, cmd: lead, money: +S.dq.money, br, P }) }; }
+    if (solo) { await new Promise(r => setTimeout(r, 60)); if (fmt === 'c' && !lead && !S.dq.miss && !L.commanders(entries).length) { deckErr = 'Für ein Commander-Deck brauchst du eine legendäre Kreatur als Anführer, und in deiner Sammlung ist noch keine. Kreuze an, dass auch Karten fehlen dürfen.'; return; } const br = fmt === 'c' ? S.dq.br : [], P = br.length ? await solo.power() : null; r = { decks: await Decks.build(db, entries, texts, { fmt, wish: S.dq.wish, only: !S.dq.miss, cmd: lead, money: +S.dq.money, br, P }) }; }
     else {
     cs.sort((a, b) => (a[0].edh ?? 1e9) - (b[0].edh ?? 1e9)); cs = cs.slice(0, 1800);
     const len = Math.max(0, Math.min(220, Math.floor(200000 / cs.length) - 80));
@@ -550,16 +627,17 @@ Collection (quantity, name, cost, type${len > 40 ? ', text' : ''}):\n${list}`;
     }
     const got = (Array.isArray(r?.decks) ? r.decks : []).filter(d => Array.isArray(d?.cards) && d.cards.length);
     if (!got.length) throw { code: 'invalid_json' };
-    const t0 = Date.now(); for (const [i, d] of got.entries()) {
+    const t0 = Date.now(), neu = []; for (const [i, d] of got.entries()) {
       const t = t0 - i, id = 'd' + t.toString(36) + i, doc = { name: String(d.name ?? 'Deck').slice(0, 80), commander: String(d.commander ?? ''), plan: String(d.plan ?? '').slice(0, 900), format: fmt, t, cards: d.cards.slice(0, 150).map(x => ({ q: +(Array.isArray(x) ? x[0] : x?.q) || 0, n: String(Array.isArray(x) ? x[1] : x?.n) })) };
-      if (store) await store.doc('decks/' + id).set(doc); else decks.unshift({ ...doc, id });
+      if (store?.setAll) neu.push([id, doc]); else if (store) await store.doc('decks/' + id).set(doc); else decks.unshift({ ...doc, id });
     }
+    if (neu.length) await store.setAll('decks', neu);
   } catch (e) { if (e?.code !== 'cancelled') { console.error(e); deckErr = solo ? 'Mit diesen Karten ist kein Vorschlag gelungen. Probier ein anderes Format.' : claudeErr(e); } }
   finally { deckBusy = null; render(); }
 }
 
 // ---------- Bedienung ----------
-const go = v => { S.view = v; if (v === 'scannen') solo?.warm(); try { history.replaceState(null, '', '#' + v); } catch {} render(); scrollTo(0, 0); };
+const go = v => { if (v !== S.view) shown = 90; S.view = v; if (v === 'scannen') solo?.warm(); try { history.replaceState(null, '', '#' + v); } catch {} render(); scrollTo(0, 0); };
 const refilter = () => { shown = 90; if (dlg.open && sheet === 'filter') { filterSheet(); showRes(); } else render(); };
 const redo = i => { render(); revSheet(i); };
 const A = {
@@ -588,9 +666,13 @@ const A = {
   bought: () => db && boughtSheet(), bdeck: b => boughtDeck(+b.dataset.v), btake: b => boughtTake(b),
   br: b => { const v = +b.dataset.v, l = S.dq.br; S.dq.br = l.includes(v) ? l.filter(x => x !== v) : [...l, v].sort(); save(); render(); },
   plan: b => planSheet(b.dataset.v),
+  konto: b => kontoSheet(b.dataset.v === 'neu', $('#k-mail')?.value), ksync: () => solo.account.sync().catch(e => toast(solo.account.say(e))),
+  kout: async b => { b.disabled = true; try { await solo.account.logout(); location.reload(); } catch (e) { b.disabled = false; toast(e.code === 'netz' || e.code === 'offen' ? 'Abmelden geht erst, wenn alle Änderungen abgeglichen sind. Prüf deine Internetverbindung.' : solo.account.say(e)); } },
+  kpw: async () => { const m = $('#k-mail').value.trim(); if (!m) return kontoErr('Gib zuerst deine E-Mail-Adresse ein.'); try { await solo.account.reset(m); kontoErr('Falls es dieses Konto gibt, ist eine E-Mail zum Zurücksetzen unterwegs. Schau auch im Spam-Ordner nach.', true); } catch (e) { e.code === 'EMAIL_NOT_FOUND' ? kontoErr('Falls es dieses Konto gibt, ist eine E-Mail zum Zurücksetzen unterwegs. Schau auch im Spam-Ordner nach.', true) : kontoErr(solo.account.say(e)); } },
+  kdel: () => show('Konto löschen', `<form id="k-form" class="stack" data-del="1" novalidate><p>Dein Konto und alle Karten und Decks darin werden im Internet gelöscht. Das lässt sich nicht rückgängig machen. Auf diesem Gerät bleibt deine Sammlung ohne Konto erhalten, auf anderen Geräten wird sie nicht mehr abgeglichen.</p><input type="email" id="k-mail" autocomplete="username" value="${esc(solo.account.me.mail)}" hidden><label class="f">Passwort zur Bestätigung<input type="password" id="k-pw" autocomplete="current-password"></label><div id="k-err" role="alert"></div><button class="btn bad" id="k-go" type="submit">Konto endgültig löschen</button></form>`, 'konto'),
   suggest: () => suggest(), build: b => suggest(b.dataset.v),
   dcopy: b => { const d = decks.find(x => x.id === b.dataset.v), k = L.checkDeck(db, d, L.ownedByCard(entries)); copy(k.list.map(x => `${x.qty} ${x.card.name}`).join('\n')); },
-  dbuy: b => { const d = decks.find(x => x.id === b.dataset.v), k = L.checkDeck(db, d, L.ownedByCard(entries)); copy(k.list.filter(x => x.miss).map(x => `${x.miss} ${x.card.name}`).join('\n')); },
+  dbuy: b => buySheet(b.dataset.v), bcopy: b => { copy(buyL[+b.dataset.v]); const a = $('#bw' + b.dataset.v); if (a) a.textContent = 'Noch einmal kopieren'; }, bopen: () => { if (buyL.length === 1) navigator.clipboard?.writeText(buyL[0]).catch(() => {}); },
   ddel: b => { const d = decks.find(x => x.id === b.dataset.v), { id, ...doc } = d; if (store) store.doc('decks/' + id).delete().then(() => toast('Deck gelöscht', () => store.doc('decks/' + id).set(doc))).catch(failed); else { decks = decks.filter(x => x !== d); render(); } },
   appup: async b => { if (solo.updated()) return restart(); b.disabled = true; b.textContent = 'Wird geprüft';
     try { toast(await solo.checkApp() === 'aktuell' ? 'Du hast schon die neueste Fassung' : 'Neue Fassung ist bereit', solo.updated() ? restart : undefined, 'Starten'); } catch (e) { console.warn(e); toast('Das ging gerade nicht. Prüf deine Internetverbindung.'); } if (S.view === 'export') render(); },
@@ -598,14 +680,14 @@ const A = {
   restore: () => { const i = Object.assign(document.createElement('input'), { type: 'file', accept: '.json,.csv,application/json,text/csv' }); i.onchange = () => i.files[0] && solo.restore(i.files[0], db).then(n => toast(n ? `${n === 1 ? 'Ein Eintrag' : nf(n) + ' Einträge'} übernommen` : 'Alles war schon auf diesem Stand')).catch(e => { console.warn(e); toast('Diese Datei passt nicht zum Kartensammler.'); }); i.click(); },
   install: () => desktop.install.request().then(s => { inst = s === 'installed' ? '' : inst; render(); }).catch(() => toast('Installieren geht hier nicht.')),
 };
-addEventListener('click', e => { if (e.target === dlg) return dlg.close(); const b = e.target.closest('[data-act]'); if (b && !b.disabled) { if (b.tagName === 'A') e.preventDefault(); A[b.dataset.act](b); } });
+addEventListener('click', e => { if (e.target === dlg) return dlg.close(); const b = e.target.closest('[data-act]'); if (b && !b.disabled) { if (b.tagName === 'A' && b.target !== '_blank') e.preventDefault(); A[b.dataset.act](b); } });
 dlg.addEventListener('close', () => { cur = null; sheet = ''; back = null; dlg.style.transform = ''; document.documentElement.classList.remove('lock'); });
 addEventListener('toggle', e => { const id = e.target.dataset?.deck; if (id) e.target.open ? open.add(id) : open.delete(id); }, true);
 addEventListener('error', e => { if (e.target.matches?.('.card img')) e.target.remove(); }, true);
 let qt; const soon = f => { clearTimeout(qt); qt = setTimeout(f, 120); };
 addEventListener('input', e => { const t = e.target;
   if (t.id === 'q') { S.f.q = t.value; soon(() => { shown = 90; showRes(); }); }
-  else if (t.id === 'sq') { S.sq = t.value; soon(() => { const r = $('#sres'); if (r) r.innerHTML = setList(); save(); }); }
+  else if (t.id === 'sq') { S.sq = t.value; soon(() => { const r = $('#sres'); if (r) paint(r, setList()); save(); }); }
   else if (t.id === 'kq') soon(boughtList);
   else if (t.id === 'pq') soon(() => $('#pq') && pickList());
   else if (t.dataset.d && t.id.startsWith('d-')) { S.dq[t.dataset.d] = t.type === 'checkbox' ? t.checked : t.value; save(); if (t.id === 'd-fmt' || t.id === 'd-miss') render(); } });
@@ -619,9 +701,11 @@ addEventListener('dragover', e => { e.preventDefault(); $('#drop')?.classList.ad
 addEventListener('dragleave', () => $('#drop')?.classList.remove('over'));
 addEventListener('drop', e => { e.preventDefault(); scan(e.dataTransfer.files); });
 addEventListener('paste', e => { if (e.clipboardData?.files.length) scan(e.clipboardData.files); });
+addEventListener('submit', e => { if (e.target.id === 'k-form') { e.preventDefault(); kontoGo(); } });
+solo?.account?.onState(() => { const e = $('#k-st'); if (e) e.textContent = kontoSay(); });
 addEventListener('hashchange', () => { const v = location.hash.slice(1); if (VIEWS.includes(v) && v !== S.view) { S.view = v; render(); } });
 wide.addEventListener('change', () => render());
-addEventListener('scroll', () => $('#bar')?.classList.toggle('stuck', $('#bar').getBoundingClientRect().top <= 1), { passive: true });
+let sq = 0; addEventListener('scroll', () => { if (S.view === 'sammlung') sq ||= requestAnimationFrame(() => { sq = 0; stuck(); }); }, { passive: true });
 // Karte mit dem Finger oder der Maus kippen; Bogen am Griff nach unten wegziehen
 dlg.addEventListener('pointermove', e => { const h = e.target.closest('.hero'); if (!h) return; const r = h.getBoundingClientRect(); h.style.setProperty('--mx', ((e.clientX - r.left) / r.width * 2 - 1).toFixed(2)); h.style.setProperty('--my', ((e.clientY - r.top) / r.height * 2 - 1).toFixed(2)); });
 const flat = e => { const h = e.target.closest?.('.hero'); if (h) { h.style.setProperty('--mx', 0); h.style.setProperty('--my', 0); } };
@@ -653,7 +737,8 @@ async function boot(d) {
     docs = Object.fromEntries(s.docs.map(x => [x.id, x.data()])); rebuild();
     if (dlg.open && cur) detail(cur.set, cur.key);
   }, bad);
-  store.collection('decks').onSnapshot(s => { decks = s.docs.map(x => ({ ...x.data(), id: x.id })).sort((a, b) => b.t - a.t); if (S.view === 'decks') render(); }, bad);
+  store.collection('decks').onSnapshot(s => { decks = s.docs.map(x => ({ ...x.data(), id: x.id })).sort((a, b) => b.t - a.t); if (S.view === 'decks') soonRender(); }, bad);
+  solo?.photos.then(() => entries.some(e => e.a && !imE(e)) && soonRender());
 }
 const hot = window.claude?.hot; hot?.ready ? hot.ready(boot) : boot(hot?.data);
 }

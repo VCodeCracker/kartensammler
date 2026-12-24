@@ -4,7 +4,7 @@ const Staerke = (() => {
   const NAME = { 1: 'Exhibition', 2: 'Battlecruiser', 3: 'Clash', 4: 'High-Power', 5: 'Unlimited' };
   let R = new Map(), C = [], Q = null;
   const land = c => /\bLand\b/.test(c.type.split(' // ')[0]);
-  function init(rollen, combos, quant) { PM = null; R = new Map(rollen.split('\n').map(l => l.split('\t'))); C = combos.split('\n').filter(Boolean).map(l => l.split('\t')); Q = quant; }
+  function init(rollen, combos, quant) { PM = FROM = null; R = new Map(rollen.split('\n').map(l => l.split('\t'))); C = combos.split('\n').filter(Boolean).map(l => l.split('\t')); Q = quant; }
   function patch(gc) { if (!gc?.length) return; for (const [n, f] of R) R.set(n, f.replace('g', '')); for (const n of gc) R.set(n, 'g' + (R.get(n) ?? '')); }
   const pop = c => Math.max(0, Math.min(1, (4.6 - Math.log10((c.edh ?? 30000) + 40)) / 2.7));
   // list: [[Karte, Anzahl]…], cmd: Commander-Karten
@@ -12,8 +12,9 @@ const Staerke = (() => {
     const n = { g: [], f: [], m: [], x: [], t: [], r: 0, r2: 0, d: 0, w: 0, s: 0, land: 0, tap: 0, sum: 0, cmc: 0, sp: 0, pop: 0, all: 0 }, names = new Set();
     for (const [c, q] of list) { const F = R.get(c.name) ?? ''; names.add(c.name); n.all += q; for (const k of 'gfmxt') if (F.includes(k)) n[k].push(c.name);
       if (land(c)) { n.land += q; continue; } n.sp += q; n.cmc += c.cmc * q; n.pop += pop(c) * q; if (F.includes('r')) { n.r += q; if (c.cmc <= 2) n.r2 += q; } if (F.includes('d')) n.d += q; if (F.includes('w')) n.w += q; if (F.includes('s')) n.s += q; }
-    n.k = C.filter(k => names.has(k[0]) && names.has(k[1])); n.avg = n.sp ? n.cmc / n.sp : 0; n.lead = cmd.length ? cmd.reduce((s, c) => s + pop(c), 0) / cmd.length : 0; return n;
+    n.k = []; for (const x of names) for (const k of from().get(x) ?? []) if (names.has(k[1])) n.k.push(k); if (n.k.length > 1) n.k.sort((a, b) => a.at - b.at); n.avg = n.sp ? n.cmc / n.sp : 0; n.lead = cmd.length ? cmd.reduce((s, c) => s + pop(c), 0) / cmd.length : 0; return n;
   }
+  let FROM = null; const from = () => { if (!FROM) { FROM = new Map(); C.forEach((k, i) => { k.at = i; FROM.has(k[0]) ? FROM.get(k[0]).push(k) : FROM.set(k[0], [k]); }); } return FROM; }; // Combos nach erster Karte
   const cap = (v, m) => Math.min(1, Math.max(0, v / m));
   function score(n, cdh) { // 0 bis 100
     const z = cdh ? 100 : 60, p = v => v * z / Math.max(40, n.all), s = n.sp || 1;
