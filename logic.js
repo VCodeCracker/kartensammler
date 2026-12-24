@@ -199,6 +199,6 @@ const Logic = (() => {
     return cs.filter(canLead).map(c => ({ card: c, fit: cs.filter(x => x !== c && !isBasic(x) && x.legal.includes('c') && [...x.ci].every(k => c.ci.includes(k))).length }))
       .sort((a, b) => b.fit - a.fit || (a.card.edh ?? 1e9) - (b.card.edh ?? 1e9));
   }
-  return { MAIN, refine, recentSets, norm, normCn, build, findCard, match, price, guess, cheapest, isBasic, searchCards, filter, totals, exportAs, ownedByCard, checkDeck, commanders, TYPES, RAR, FORMATS, LANG, COND };
+  return { MAIN, refine, recentSets, norm, normCn, build, findCard, match, price, guess, cheapest, isBasic, searchCards, filter, totals, exportAs, ownedByCard, checkDeck, commanders, canLead, TYPES, RAR, FORMATS, LANG, COND };
 })();
 if (typeof module !== 'undefined') module.exports = Logic;

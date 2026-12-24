@@ -4,7 +4,7 @@ const Staerke = (() => {
   const NAME = { 1: 'Exhibition', 2: 'Battlecruiser', 3: 'Clash', 4: 'High-Power', 5: 'Unlimited' };
   let R = new Map(), C = [], Q = null;
   const land = c => /\bLand\b/.test(c.type.split(' // ')[0]);
-  function init(rollen, combos, quant) { R = new Map(rollen.split('\n').map(l => l.split('\t'))); C = combos.split('\n').filter(Boolean).map(l => l.split('\t')); Q = quant; }
+  function init(rollen, combos, quant) { PM = null; R = new Map(rollen.split('\n').map(l => l.split('\t'))); C = combos.split('\n').filter(Boolean).map(l => l.split('\t')); Q = quant; }
   function patch(gc) { if (!gc?.length) return; for (const [n, f] of R) R.set(n, f.replace('g', '')); for (const n of gc) R.set(n, 'g' + (R.get(n) ?? '')); }
   const pop = c => Math.max(0, Math.min(1, (4.6 - Math.log10((c.edh ?? 30000) + 40)) / 2.7));
   // list: [[Karte, Anzahl]…], cmd: Commander-Karten
@@ -46,6 +46,8 @@ const Staerke = (() => {
     if (out.cost.say === 'langsam') out.tips.push('günstigere Karten, das Deck kommt langsam in Gang'); if (out.land.say === 'wenig') out.tips.push(`${out.land.mid - out.land.v} Länder mehr`);
     return out;
   }
-  return { NAME, init, patch, analyse, rules, count, score, land, get Q() { return Q; } };
+  const flags = n => R.get(n) ?? '';
+  let PM = null; const partner = n => { if (!PM) { PM = new Map(); for (const [a, b] of C) { PM.has(a) || PM.set(a, []); PM.has(b) || PM.set(b, []); PM.get(a).push(b); PM.get(b).push(a); } } return PM.get(n) ?? []; };
+  return { NAME, flags, partner, get combos() { return C; }, init, patch, analyse, rules, count, score, land, get Q() { return Q; } };
 })();
 if (typeof module !== 'undefined') module.exports = Staerke;

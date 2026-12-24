@@ -199,4 +199,11 @@ dialog::backdrop{background:#0a0a0db3;animation:show .3s}
 .power .why{list-style:none;margin:0;padding:0;display:grid;gap:10px;columns:auto}.power .why li{display:block;border:0;padding:0}.power .why span{display:block;color:var(--soft)}.power .why li span:last-child{color:var(--soft)}
 .power summary{cursor:pointer;font-weight:600;min-height:46px;display:flex;align-items:center;text-decoration:underline;text-underline-offset:4px;text-decoration-thickness:1px}
 .power dl{margin:0 0 16px;display:grid;gap:16px}.power dl>div{display:grid;grid-template-columns:1fr auto;gap:5px 12px}.power dt{font-weight:600}.power dd{margin:0}.power dl .prog,.power dl small{grid-column:1/-1}.power dl small{color:var(--soft)}.power details p+p{margin-top:12px}
+
+/* Bracket-Wahl und Spielanleitung */
+.brs{border:0;padding:0;margin:0;display:grid;grid-template-columns:repeat(4,1fr);gap:8px;min-width:0;grid-column:1/-1}.brs legend{padding:0 0 8px;font-weight:600}.brs p{grid-column:1/-1;margin:0}
+.brb{display:grid;justify-items:center;gap:2px;min-height:64px;padding:8px 2px;border:1px solid var(--line);border-radius:14px;background:none;color:inherit;font:inherit;cursor:pointer;min-width:0}.brb b{font:700 28px/1 Grenze,Georgia,serif}.brb span{font-size:12px;color:var(--soft)}
+.brb[aria-pressed=true]{background:var(--go);border-color:var(--go);color:#fff}.brb[aria-pressed=true] span{color:inherit}
+.plan{display:grid;gap:34px}.plan section{display:grid;gap:12px;min-width:0}.plan h3,.plan h4,.plan p,.plan ul,.plan ol{margin:0}.plan h3{font-size:28px}.plan h4{font-size:18px}.plan .strip{margin:0 -16px;padding:4px 16px 10px}.plan .strip .pocket{flex:0 0 104px}
+.plan .combo{display:grid;gap:10px;padding:16px 0;border-top:1px solid var(--line);min-width:0}.plan .names{color:var(--soft)}.plan .names b{color:var(--ink)}.plan em{font-style:normal;font-weight:600;color:var(--bad,#a8321e)}.plan ol,.plan ul{padding-left:1.35em;display:grid;gap:8px}.plan li::marker{font-weight:700}.plan summary{cursor:pointer;font-weight:600;min-height:46px;display:flex;align-items:center;text-decoration:underline;text-underline-offset:4px}
 .home img{border-radius:20px;display:block;margin-bottom:14px}.home ol{margin:14px 0;padding-left:1.3em;display:grid;gap:10px}

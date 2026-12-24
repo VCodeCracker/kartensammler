@@ -12,7 +12,7 @@ const LANGN = { en: 'Englisch', de: 'Deutsch', fr: 'Französisch', it: 'Italieni
 const SORT = [['neu', 'Neueste'], ['wert', 'Wert'], ['name', 'Name'], ['set', 'Set'], ['mana', 'Mana']];
 const VIEWS = ['sammlung', 'sets', 'scannen', 'decks', 'export'];
 const F0 = { q: '', cols: [], type: '', rar: '', set: '', fmt: '', foil: false, dup: false, min: '', sort: 'neu' };
-let S = { view: 'sammlung', f: { ...F0 }, list: false, sq: '', review: [], dq: { fmt: 'c', wish: '', only: false } };
+let S = { view: 'sammlung', f: { ...F0 }, list: false, sq: '', review: [], dq: { fmt: 'c', wish: '', miss: true, br: [], money: '15' } };
 let db = null, loadPct = 0, loadErr = '', stand = '', texts = null, textsP = null;
 let store = null, storeMsg = '', loaded = false, docs = {}, decks = [], entries = [];
 let sample = null, imgLimit = 0, assets = null, downloads = null, desktop = null, inst = '';
@@ -234,19 +234,22 @@ function vDecks() {
   const head = '<div class="wrap"><h1 class="ttl">Was kann ich bauen?</h1>' + status();
   const buy = solo ? '<button class="btn" id="d-buy" data-act="bought">Gekauftes Deck eintragen</button>' : '';
   if (!db) return head + '</div>';
-  if (!entries.length) return `${head}<p class="lede">Sobald Karten in deiner Sammlung sind, findest du hier Decks, die du damit bauen kannst.</p><div class="acts"><button class="btn go" data-act="go" data-v="scannen">Karten scannen</button>${buy}</div></div>`;
+  if (!entries.length && !solo) return `${head}<p class="lede">Sobald Karten in deiner Sammlung sind, findest du hier Decks, die du damit bauen kannst.</p><div class="acts"><button class="btn go" data-act="go" data-v="scannen">Karten scannen</button>${buy}</div></div>`;
   const cmd = L.commanders(entries).slice(0, 8), owned = L.ownedByCard(entries);
   return `${head}<div class="ask"><label class="f">Format<select id="d-fmt" data-d="fmt">${opts([...Object.entries(L.FORMATS), ['x', 'Freies Spiel, 60 Karten']], S.dq.fmt)}</select></label><label class="f grow">Wunsch (freiwillig)<input type="text" id="d-wish" data-d="wish" placeholder="Viele Drachen, höchstens 20 € dazu" value="${esc(S.dq.wish)}"></label>
-  <label class="tick"><input type="checkbox" id="d-only" data-d="only" ${S.dq.only ? 'checked' : ''}><span>Nur Karten, die ich habe</span></label>
+  ${solo && S.dq.fmt === 'c' ? `<fieldset class="brs"><legend>Welches Bracket?</legend>${[[2, 'Battlecruiser'], [3, 'Clash'], [4, 'High-Power'], [5, 'Unlimited']].map(([n, t]) => `<button class="brb" data-act="br" data-v="${n}" aria-pressed="${S.dq.br.includes(n)}"><b>${n}</b><span>${t}</span></button>`).join('')}<p class="soft">${S.dq.br.length ? 'Du kannst mehrere antippen.' : 'Nichts angetippt heißt: egal.'}</p></fieldset>` : ''}
+  <label class="tick"><input type="checkbox" id="d-miss" data-d="miss" ${S.dq.miss ? 'checked' : ''}><span>Auch Decks, für die mir noch Karten fehlen</span></label>
+  ${solo && S.dq.miss ? `<label class="f">Für fehlende Karten höchstens<select id="d-money" data-d="money">${opts([['15', '15 €'], ['50', '50 €'], ['100', '100 €'], ['250', '250 €'], ['100000', 'Egal, Hauptsache stark']], S.dq.money)}</select></label>` : ''}
   ${deckBusy ? `<div class="note"><p>${esc(deckBusy.msg)}</p><div class="prog run"><i></i></div><button class="btn" id="d-stop" data-act="dstop">Abbrechen</button></div>` : `<button class="btn go" id="d-go" data-act="suggest" ${sample || solo ? '' : 'disabled'}>Decks vorschlagen</button>${buy}${sampleState === 'none' ? sampleNote() : ''}`}${deckErr ? `<div class="note bad"><p>${esc(deckErr)}</p></div>` : ''}</div>
   ${decks.map(d => vDeck(d, owned)).join('')}
-  ${cmd.length ? `<section class="band"><h2>Deine möglichen Commander</h2><div class="cmds">${cmd.map(x => { const e = entries.find(e => e.card === x.card); return `<div class="cmd">${tile(e, 0)}<div><b>${esc(x.card.name)}</b><small>${x.fit} deiner Karten passen dazu</small><button class="btn" data-act="build" data-v="${esc(x.card.name)}" ${deckBusy || !sample ? 'disabled' : ''}>Deck bauen</button></div></div>`; }).join('')}</div></section>` : ''}</div>`;
+  ${cmd.length ? `<section class="band"><h2>Deine möglichen Commander</h2><div class="cmds">${cmd.map(x => { const e = entries.find(e => e.card === x.card); return `<div class="cmd">${tile(e, 0)}<div><b>${esc(x.card.name)}</b><small>${x.fit} deiner Karten passen dazu</small><button class="btn" data-act="build" data-v="${esc(x.card.name)}" ${deckBusy || !(sample || solo) ? 'disabled' : ''}>Deck bauen</button></div></div>`; }).join('')}</div></section>` : ''}</div>`;
 }
 const open = new Set();
 // Bracket und Stärke; die Tabellen dafür werden erst beim ersten Deck geladen
-let kraft = null, kraftP = null;
+let kraft = null, kraftP = null; const planOf = new Map();
+const planBtn = id => solo ? `<div class="acts"><button class="btn go" data-act="plan" data-v="${esc(id)}">Kombos und Spielanleitung</button></div>` : '';
 function vPower(cards, cmd, cdh, id) {
-  if (!solo) return ''; const box = h => `<section class="power" id="pw-${esc(id)}">${h}</section>`;
+  if (!solo) return ''; planOf.set(id, { cards, cmd, cdh }); const box = h => `<section class="power" id="pw-${esc(id)}">${h}</section>`;
   if (!kraft) { kraftP ??= solo.power().then(k => kraft = k).finally(() => kraftP = null); kraftP.then(() => { const e = document.getElementById('pw-' + id); if (e) e.outerHTML = vPower(cards, cmd, cdh, id); }).catch(() => { const e = document.getElementById('pw-' + id); if (e) e.innerHTML = '<p class="soft">Die Stärke konnte gerade nicht berechnet werden.</p>'; }); return box('<p class="soft">Stärke wird berechnet</p>'); }
   const a = kraft.analyse(cards, cmd, cdh), dec = v => v.toFixed(1).replace('.', ',');
   return box(`${cdh ? `<div class="bk"><b class="bn">${a.bracket}</b><div><h3>Bracket ${a.bracket}: ${a.name}</h3><p>${a.bracket === 5 ? 'Alles ist erlaubt, hier spielen die stärksten Decks.' : `In dieser Stufe rechnet man mit etwa ${a.turns} Zügen, bis jemand verliert.`}</p></div></div><ol class="lad" aria-hidden="true">${[1, 2, 3, 4, 5].map(i => `<li class="${i <= a.bracket ? 'on' : ''}"></li>`).join('')}</ol>
@@ -255,6 +258,29 @@ function vPower(cards, cmd, cdh, id) {
   <details data-deck="pw-${esc(id)}" ${open.has('pw-' + id) ? 'open' : ''}><summary>Genauer ansehen</summary><dl>${a.parts.map(p => `<div><dt>${p.t}</dt><dd>${p.v} Karten, ${p.say}</dd><i class="prog"><i style="width:${Math.min(100, p.v / p.max * 100).toFixed(0)}%"></i></i><small>Üblich sind ${p.mid}</small></div>`).join('')}<div><dt>Durchschnittliche Kosten</dt><dd>${dec(a.cost.v)} Mana, ${a.cost.say}</dd><small>Üblich sind ${dec(a.cost.mid)}</small></div><div><dt>Länder</dt><dd>${a.land.v}, ${a.land.say}</dd><small>Üblich sind ${a.land.mid}</small></div></dl>
   ${a.tips.length ? `<p><b>Das hilft am meisten:</b> ${esc(a.tips.slice(0, 3).join('; '))}.</p>` : ''}<p class="soft fine">${cdh ? 'Das Bracket folgt den offiziellen Regeln vom 14. Dezember 2026, geprüft anhand der Karten. Bracket 1 ist für reine Spaß- und Themendecks, das entscheidet ihr am Tisch. ' : ''}Der Vergleich ist eine Schätzung aus Kartenaufgaben, Kosten und Beliebtheit. Wie gut die Karten zusammenspielen, erkennt er nicht.${cdh ? ' Combos: Commander Spellbook.' : ''}</p></details>`);
 }
+// Spielanleitung: Inhalt kommt aus spiel.js, deutsche Kartentexte lädt sie nach, wenn Netz da ist
+let planBack = null;
+async function planSheet(id, top = 0) {
+  const src = planOf.get(id); if (!src) return; const d = decks.find(x => x.id === id), name = d?.name ?? (id.startsWith('kauf') ? bought?.d.name : '') ?? 'Deck';
+  if (id.startsWith('kauf')) planBack = () => boughtDeck(+id.slice(4)); else planBack = null;
+  const o = { back: planBack, top }; if (sheet !== 'plan' + id || !dlg.open) show(esc(name), '<p class="soft">Anleitung wird zusammengestellt</p><div class="prog run"><i></i></div>', 'plan' + id, o);
+  try {
+    const [k] = await Promise.all([kraft ?? solo.power(), getTexts()]), g = await Spiel.guide({ ...src, texts, kraft: k, db }); if (sheet !== 'plan' + id) return;
+    const pk = (c, sub = '') => `<button class="pocket" data-act="peek" data-v="${c.prints[0].i}" aria-label="${esc(c.name)}">${face(c, null)}<span class="cap">${sub}</span></button>`, strip = l => `<div class="strip" tabindex="0">${l.map(c => pk(c)).join('')}</div>`;
+    const byName = n => L.findCard(db, n), say = (s, cs) => mana(s).replace(/@(\d)/g, (_, i) => `<b>${esc(cs[i - 1]?.split(' // ')[0] ?? '')}</b>`), step = (s, cs) => s[0] === '~' ? `<span lang="en">${say(s.slice(1), cs)}</span>` : say(s, cs);
+    const combo = x => `<article class="combo"><h4>${esc(x.gain.join(', '))}</h4>${strip(x.cards.map(byName).filter(Boolean))}<p class="names">${x.cards.map((n, i) => `<b>${esc(n)}</b> ${esc(x.zone[i])}${x.miss === n ? ' <em>fehlt noch</em>' : ''}`).join('<br>')}</p>${x.pre.length ? `<p>${x.pre.map(s => step(s, x.cards)).join('<br>')}</p>` : ''}<ol>${x.steps.map(s => `<li>${step(s, x.cards)}</li>`).join('')}</ol></article>`;
+    show(esc(name), `<div class="plan"><section><h3>So gewinnst du</h3>${g.win.map(s => `<p>${esc(s)}</p>`).join('')}${g.finish.length ? strip(g.finish) : ''}</section>
+    ${g.lead.length ? `<section><h3>${g.lead.length > 1 ? 'Deine Commander' : 'Dein Commander'}</h3>${g.lead.map(x => `<p><b>${esc(x.card.name)}</b> ${mana(x.card.mana)}</p><div class="rules" data-de="${x.card.i}">${mana(rules(x.card.i))}</div><p>${esc(x.tip)}</p>`).join('')}</section>` : ''}
+    <section><h3>Alle Kombos</h3>${g.combos.length ? `<p>${g.combos.length === 1 ? 'Eine Kombo steckt' : `${g.combos.length} Kombos stecken`} in diesem Deck. Kombo heißt: Diese Karten zusammen gewinnen das Spiel oder lassen sich endlos wiederholen.</p>${g.combos.slice(0, 12).map(combo).join('')}${g.combos.length > 12 ? `<details><summary>${g.combos.length - 12} weitere Kombos</summary>${g.combos.slice(12, 60).map(combo).join('')}</details>` : ''}` : '<p>In diesem Deck steckt keine bekannte Endlos-Kombo aus zwei oder drei Karten. Es gewinnt über das Zusammenspiel unten.</p>'}
+    ${g.near.length ? `<details><summary>Mit einer Karte mehr möglich (${g.near.length})</summary>${g.near.map(combo).join('')}</details>` : ''}${[...g.combos, ...g.near].some(x => x.steps.some(s => s[0] === '~')) ? '<p class="soft fine">Einzelne Schritte gibt es bisher nur auf Englisch.</p>' : ''}</section>
+    ${g.syn.length ? `<section><h3>Was gut zusammen wirkt</h3>${g.syn.map(s => `<h4>${esc(s.t)}</h4><p>${esc(s.a)}</p>${strip(s.make)}<p>${esc(s.b)}</p>${strip(s.use)}`).join('')}</section>` : ''}
+    <section><h3>Deine Starthand</h3>${g.hand.map(s => `<p>${esc(s)}</p>`).join('')}</section>
+    <section><h3>So läuft das Spiel</h3>${g.turns.map(t => `<h4>${esc(t.t)}</h4><p>${esc(t.s)}</p>${t.cards.length ? strip(t.cards) : ''}`).join('')}</section>
+    ${g.watch.length ? `<section><h3>Worauf du achten musst</h3><ul>${g.watch.map(s => `<li>${esc(s)}</li>`).join('')}</ul></section>` : ''}
+    <p class="soft fine">Die Anleitung entsteht automatisch aus den Kartentexten. Kombos: Commander Spellbook.</p></div>`, 'plan' + id, o);
+    for (const x of g.lead) solo.german(x.card).then(t => { const e = t && dlg.querySelector(`[data-de="${x.card.i}"]`); if (e) e.innerHTML = mana(t); }).catch(() => {});
+  } catch (e) { console.error(e); if (sheet === 'plan' + id) show(esc(name), '<div class="note bad"><p>Die Anleitung konnte nicht geladen werden. Prüf deine Internetverbindung und öffne sie noch einmal.</p></div>', 'plan' + id, o); }
+}
 function vDeck(d, owned) {
   const k = L.checkDeck(db, d, owned), pct = k.size ? Math.round(k.have / k.size * 100) : 0, miss = k.size - k.have, main = k.list.filter(x => !x.basic);
   const top = main.find(x => x.cmd) ?? [...main].sort((a, b) => (b.each ?? 0) - (a.each ?? 0))[0], im = top && Img.of(top.card, null);
@@ -262,6 +288,7 @@ function vDeck(d, owned) {
   <div class="strip" tabindex="0" aria-label="Karten im Deck">${[...main].sort((a, b) => !!b.cmd - !!a.cmd || a.card.cmc - b.card.cmc).map(x => `<button class="pocket ${x.own ? '' : 'miss'}" data-act="peek" data-v="${x.card.prints[0].i}" aria-label="${x.qty} ${esc(x.card.name)}${x.miss ? `, ${x.miss} fehlen` : ''}">${face(x.card, null)}<span class="cap"><b>${x.qty}×</b>${x.miss ? `<span>${eurS(x.each)}</span>` : ''}</span></button>`).join('')}</div>
   <div class="db"><div class="prog"><i style="width:${pct}%"></i></div><p><b>${miss ? `${k.have} von ${k.size} vorhanden. Es ${miss === 1 ? 'fehlt 1' : `fehlen ${miss}`} für etwa ${eur(k.cost)}${k.noPrice ? ` (${k.noPrice} ohne Preis)` : ''}` : 'Du hast alle Karten'}</b></p><p>${esc(d.plan)}</p>
   ${vPower(k.list.map(x => [x.card, x.qty]), k.list.filter(x => x.cmd).map(x => x.card), d.format === 'c', d.id)}
+  ${planBtn(d.id)}
   ${k.issues.length ? `<div class="note bad"><p>${esc(k.issues.slice(0, 6).join('. '))}${k.issues.length > 6 ? ` und ${k.issues.length - 6} weitere Punkte` : ''}.</p></div>` : ''}
   <details data-deck="${esc(d.id)}" ${open.has(d.id) ? 'open' : ''}><summary>Kartenliste ansehen</summary><ul>${k.list.map(x => `<li class="${x.miss ? 'miss' : ''}"><b>${x.qty}</b><span>${esc(x.card.name)}${x.cmd ? ' (Commander)' : ''}</span><span>${x.miss ? `${x.miss} ${x.miss > 1 ? 'fehlen' : 'fehlt'}, ${eur(x.each)}` : x.basic ? 'Standardland' : 'vorhanden'}</span></li>`).join('')}</ul></details>
   <div class="acts"><button class="btn" data-act="dcopy" data-v="${esc(d.id)}">Liste kopieren</button><button class="btn" data-act="dbuy" data-v="${esc(d.id)}" ${miss ? '' : 'disabled'}>Fehlende kopieren</button><button class="btn bad" data-act="ddel" data-v="${esc(d.id)}">Löschen</button></div></div></article>`;
@@ -488,7 +515,7 @@ async function boughtDeck(i) {
   const sorted = [...items].sort((a, b) => (b === lead) - (a === lead) || (L.price(b.print, b.f) ?? 0) - (L.price(a.print, a.f) ?? 0));
   show(esc(d.name), `<div class="info">${c ? hero(c, lead?.print, { foil: lead?.f }) : ''}<div class="stack"><div class="row sp"><span class="price">${eur(sum)}</span><span><b>${cardsN(n)}</b></span></div><div>${setSym(d.set)} <b>${esc(setName(d.set))}</b>, ${DTYP[d.typ] ?? 'Deck'} von ${d.date.slice(0, 4)}</div>
   ${again ? '<div class="note"><p>Dieses Deck hast du schon eingetragen. Übernimm es nur noch einmal, wenn du es doppelt besitzt.</p></div>' : ''}${lost.length ? `<div class="note bad"><p>${cardsN(lost.reduce((a, x) => a + x.q, 0))} aus dem Deck kennt die App noch nicht. Aktualisiere unter Export und trag sie dann nach.</p></div>` : ''}
-  <label class="f">Sprache deiner Karten<select id="k-l">${opts(Object.entries(LANGN), LANGN[mem('spr')] ? mem('spr') : 'de')}</select></label><button class="btn go" id="b-take-deck" data-act="btake">Alle ${n} Karten übernehmen</button>${vPower([...items.reduce((m, x) => m.set(x.print.card, (m.get(x.print.card) ?? 0) + x.q), new Map())].map(([i, q]) => [db.cards[i], q]), (d.cmd ? d.cmd.split(' + ') : []).map(x => L.findCard(db, x)).filter(Boolean), d.typ === 'Commander Deck', 'kauf' + i)}</div></div>
+  <label class="f">Sprache deiner Karten<select id="k-l">${opts(Object.entries(LANGN), LANGN[mem('spr')] ? mem('spr') : 'de')}</select></label><button class="btn go" id="b-take-deck" data-act="btake">Alle ${n} Karten übernehmen</button>${vPower([...items.reduce((m, x) => m.set(x.print.card, (m.get(x.print.card) ?? 0) + x.q), new Map())].map(([i, q]) => [db.cards[i], q]), (d.cmd ? d.cmd.split(' + ') : []).map(x => L.findCard(db, x)).filter(Boolean), d.typ === 'Commander Deck', 'kauf' + i)}${planBtn('kauf' + i)}</div></div>
   <section class="band"><h3>Inhalt</h3><div class="wall">${sorted.map(x => `<button class="pocket" data-act="peek" data-v="${x.print.i}" aria-label="${x.q} ${esc(db.cards[x.print.card].name)}">${face(db.cards[x.print.card], x.print, { foil: x.f })}<span class="cap"><b>${x.q}×</b><span>${preis(x.print, x.f, eurS)}</span></span></button>`).join('')}</div></section>`, 'kaufdeck' + i, { back: bk, tint: 1, cls: 'full' });
 }
 async function boughtTake(b) {
@@ -508,23 +535,23 @@ async function suggest(cmd) {
     await getTexts();
     const own = L.ownedByCard(entries), lead = cmd && L.findCard(db, cmd);
     let cs = [...own].map(([i, q]) => [db.cards[i], q]).filter(([c]) => !L.isBasic(c) && (fmt === 'x' || c.legal.includes(fmt)) && (!lead || [...c.ci].every(x => lead.ci.includes(x))));
-    if (!cs.length) { deckErr = 'In deiner Sammlung ist noch keine Karte, die in diesem Format erlaubt ist.'; return; }
+    if (!cs.length && !(solo && S.dq.miss)) { deckErr = 'In deiner Sammlung ist noch keine Karte, die in diesem Format erlaubt ist.'; return; }
     let r;
-    if (solo) { await new Promise(r => setTimeout(r, 60)); if (fmt === 'c' && !lead && !L.commanders(entries).length) { deckErr = 'Für ein Commander-Deck brauchst du eine legendäre Kreatur als Anführer, und in deiner Sammlung ist noch keine. Probier so lange ein anderes Format.'; return; } r = { decks: Decks.build(db, entries, texts, { fmt, wish: S.dq.wish, only: S.dq.only, cmd: lead }) }; }
+    if (solo) { await new Promise(r => setTimeout(r, 60)); if (fmt === 'c' && !lead && !S.dq.miss && !L.commanders(entries).length) { deckErr = 'Für ein Commander-Deck brauchst du eine legendäre Kreatur als Anführer, und in deiner Sammlung ist noch keine. Kreuze an, dass auch Karten fehlen dürfen.'; return; } const br = fmt === 'c' ? S.dq.br : [], P = br.length ? await solo.power() : null; r = { decks: Decks.build(db, entries, texts, { fmt, wish: S.dq.wish, only: !S.dq.miss, cmd: lead, money: +S.dq.money, br, P }) }; }
     else {
     cs.sort((a, b) => (a[0].edh ?? 1e9) - (b[0].edh ?? 1e9)); cs = cs.slice(0, 1800);
     const len = Math.max(0, Math.min(220, Math.floor(200000 / cs.length) - 80));
     const list = cs.map(([c, q]) => `${q}x ${c.name} | ${c.mana} | ${c.type}${len > 40 && texts ? ' | ' + (texts[c.i] ?? '').slice(0, len) : ''}`).join('\n');
     const size = fmt === 'c' ? 'exactly 100 cards including the commander, one copy each except basic lands' : 'exactly 60 cards, at most 4 copies each except basic lands';
-    const prompt = `You are an expert Magic: The Gathering deck builder. Build ${cmd ? `one Commander deck led by ${cmd}` : 'the 3 best different decks'} for the format ${fmt === 'x' ? 'casual 60-card' : L.FORMATS[fmt]}, mainly from the player's collection below. Deck size: ${size}. Include a sensible number of lands; basic lands are always available and free. ${S.dq.only ? 'Use ONLY cards from the collection plus basic lands; if that is not enough for a full deck, fill up with basic lands and say honestly in the plan that the deck is not finished.' : 'You may add cards the player does not own where the deck needs them; prefer cheap ones and keep them few.'} Never use more copies than exist in the collection without counting them as missing. Count the cards before answering.${S.dq.wish.trim() ? `\nPlayer's wish: ${S.dq.wish.trim().slice(0, 600)}` : ''}
+    const prompt = `You are an expert Magic: The Gathering deck builder. Build ${cmd ? `one Commander deck led by ${cmd}` : 'the 3 best different decks'} for the format ${fmt === 'x' ? 'casual 60-card' : L.FORMATS[fmt]}, mainly from the player's collection below. Deck size: ${size}. Include a sensible number of lands; basic lands are always available and free. ${!S.dq.miss ? 'Use ONLY cards from the collection plus basic lands; if that is not enough for a full deck, fill up with basic lands and say honestly in the plan that the deck is not finished.' : 'You may add cards the player does not own where the deck needs them; prefer cheap ones and keep them few.'} Never use more copies than exist in the collection without counting them as missing. Count the cards before answering.${S.dq.wish.trim() ? `\nPlayer's wish: ${S.dq.wish.trim().slice(0, 600)}` : ''}
 Reply with only JSON: {"decks":[{"name":"short German deck name","commander":"English name or empty","plan":"2 to 3 short sentences in German: how the deck wins and what it still lacks","cards":[[quantity,"exact English card name"]]}]}
 Collection (quantity, name, cost, type${len > 40 ? ', text' : ''}):\n${list}`;
     r = await sample.json(prompt, { signal: ctl.signal, modelTier: 'complex', cache: false, onText: ({ text }) => { const n = (text.match(/"name"/g) ?? []).length; const m = `Deck ${Math.max(1, n)} wird zusammengestellt …`; if (deckBusy && deckBusy.msg !== m) { deckBusy.msg = m; if (S.view === 'decks') render(); } } });
     }
     const got = (Array.isArray(r?.decks) ? r.decks : []).filter(d => Array.isArray(d?.cards) && d.cards.length);
     if (!got.length) throw { code: 'invalid_json' };
-    for (const [i, d] of got.entries()) {
-      const t = Date.now() - i, id = 'd' + t.toString(36) + i, doc = { name: String(d.name ?? 'Deck').slice(0, 80), commander: String(d.commander ?? ''), plan: String(d.plan ?? '').slice(0, 900), format: fmt, t, cards: d.cards.slice(0, 150).map(x => ({ q: +(Array.isArray(x) ? x[0] : x?.q) || 0, n: String(Array.isArray(x) ? x[1] : x?.n) })) };
+    const t0 = Date.now(); for (const [i, d] of got.entries()) {
+      const t = t0 - i, id = 'd' + t.toString(36) + i, doc = { name: String(d.name ?? 'Deck').slice(0, 80), commander: String(d.commander ?? ''), plan: String(d.plan ?? '').slice(0, 900), format: fmt, t, cards: d.cards.slice(0, 150).map(x => ({ q: +(Array.isArray(x) ? x[0] : x?.q) || 0, n: String(Array.isArray(x) ? x[1] : x?.n) })) };
       if (store) await store.doc('decks/' + id).set(doc); else decks.unshift({ ...doc, id });
     }
   } catch (e) { if (e?.code !== 'cancelled') { console.error(e); deckErr = solo ? 'Mit diesen Karten ist kein Vorschlag gelungen. Probier ein anderes Format.' : claudeErr(e); } }
@@ -542,7 +569,7 @@ const A = {
   gocol: b => { S.f = { ...F0, cols: [b.dataset.v] }; go('sammlung'); }, set: b => { setTab = 'alle'; setSheet(b.dataset.v); }, stab: b => { setTab = b.dataset.v; setSheet(b.dataset.set); },
   tog: b => { S.f[b.dataset.v] = !S.f[b.dataset.v]; refilter(); }, clear: () => { S.f = { ...F0, sort: S.f.sort }; refilter(); render(); },
   open: b => grow(b, () => detail(b.dataset.set, b.dataset.key, null)), close: () => dlg.close(), back: () => back?.(),
-  peek: b => { const p = db.prints[+b.dataset.v], from = dlg.open ? (sheet.startsWith('set') ? (c => (t => () => setSheet(c, t))(dlg.scrollTop))(sheet.slice(3)) : back) : null; grow(b, () => peek(p, from)); },
+  peek: b => { const p = db.prints[+b.dataset.v], from = dlg.open ? (sheet.startsWith('set') ? (c => (t => () => setSheet(c, t))(dlg.scrollTop))(sheet.slice(3)) : sheet.startsWith('plan') ? (id => (t => () => planSheet(id, t))(dlg.scrollTop))(sheet.slice(4)) : back) : null; grow(b, () => peek(p, from)); },
   padd: async b => { const p = db.prints[+b.dataset.v], bk = back; b.disabled = true; try { const u = await add([{ print: p, f: !p.fin.includes('n'), l: 'de', q: 1 }]); toast(`${db.cards[p.card].name} hinzugefügt`, u); if (dlg.open && sheet === 'peek' + p.i) peek(p, bk); } catch (e) { failed(e); b.disabled = false; } }, xc: b => copy(exData(b.dataset.v)),
   xs: async b => { const k = b.dataset.v; try { await downloads.save({ filename: `magic-sammlung.${k === 'text' ? 'txt' : 'csv'}`, data: exData(k) }); toast('Gespeichert'); } catch (e) { if (e?.code !== 'declined') toast('Speichern geht hier nicht. Nimm stattdessen Kopieren.'); } },
   manual: () => { if (!db) return; picker(async p => { dlg.close(); try { toast(`${db.cards[p.card].name} hinzugefügt`, await add([{ print: p, f: !p.fin.includes('n'), l: 'de', q: 1 }])); } catch (e) { failed(e); } }); },
@@ -559,6 +586,8 @@ const A = {
   efoil: () => move({ f: find(cur.set, cur.key).f ? 0 : 1 }).catch(failed),
   edel: () => { const e = find(cur.set, cur.key), { set, key } = cur; dlg.close(); write(set, { [key]: { q: 0 } }).then(() => toast(`${e.n} entfernt`, () => write(set, { [key]: { q: e.q } }))).catch(failed); },
   bought: () => db && boughtSheet(), bdeck: b => boughtDeck(+b.dataset.v), btake: b => boughtTake(b),
+  br: b => { const v = +b.dataset.v, l = S.dq.br; S.dq.br = l.includes(v) ? l.filter(x => x !== v) : [...l, v].sort(); save(); render(); },
+  plan: b => planSheet(b.dataset.v),
   suggest: () => suggest(), build: b => suggest(b.dataset.v),
   dcopy: b => { const d = decks.find(x => x.id === b.dataset.v), k = L.checkDeck(db, d, L.ownedByCard(entries)); copy(k.list.map(x => `${x.qty} ${x.card.name}`).join('\n')); },
   dbuy: b => { const d = decks.find(x => x.id === b.dataset.v), k = L.checkDeck(db, d, L.ownedByCard(entries)); copy(k.list.filter(x => x.miss).map(x => `${x.miss} ${x.card.name}`).join('\n')); },
@@ -579,7 +608,7 @@ addEventListener('input', e => { const t = e.target;
   else if (t.id === 'sq') { S.sq = t.value; soon(() => { const r = $('#sres'); if (r) r.innerHTML = setList(); save(); }); }
   else if (t.id === 'kq') soon(boughtList);
   else if (t.id === 'pq') soon(() => $('#pq') && pickList());
-  else if (t.dataset.d && t.id.startsWith('d-')) { S.dq[t.dataset.d] = t.type === 'checkbox' ? t.checked : t.value; save(); } });
+  else if (t.dataset.d && t.id.startsWith('d-')) { S.dq[t.dataset.d] = t.type === 'checkbox' ? t.checked : t.value; save(); if (t.id === 'd-fmt' || t.id === 'd-miss') render(); } });
 addEventListener('change', e => { const t = e.target;
   if (t.type === 'file') { const f = [...t.files]; t.value = ''; scan(f); }
   else if (t.dataset.f) { S.f[t.dataset.f] = t.value; refilter(); }

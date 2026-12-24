@@ -138,6 +138,9 @@ window.Solo = (() => {
   let kraft = null;
   const power = () => kraft ??= Promise.all(['rollen.csv', 'kombos.csv', 'staerke.json'].map(n => fetch('data/' + n).then(r => { if (!r.ok) throw Error(n); return r.text(); }))).then(([a, b, q]) => { Staerke.init(a, b, JSON.parse(q)); Staerke.patch(neu.gc); return Staerke; }).catch(e => { kraft = null; throw e; });
 
+  // Deutscher Kartentext, wenn es einen Druck auf Deutsch gibt
+  const german = async c => { const r = await api(`/cards/search?q=${encodeURIComponent(`!"${c.name.split(' // ')[0]}" lang:de`)}&unique=cards`), x = r?.data?.[0]; return x ? (x.printed_text ?? x.card_faces?.map(f => f.printed_text ?? '').filter(Boolean).join('\n')) || null : null; };
+
   // ---------- Fertige Decks: mitgeliefert (decks_bauen.js), neuere kommen von MTGJSON ----------
   const MJ = 'https://mtgjson.com/api/v5/'; let own = null;
   async function decks() {
@@ -159,7 +162,7 @@ window.Solo = (() => {
   }
   // ---------- iPhone: offline bereithalten und zum Home-Bildschirm führen ----------
   // Eine neue Fassung wird im Hintergrund geladen. Neu gestartet wird erst, wenn man es antippt.
-  const FASSUNG = '24.12.2026, 00:02', web = location.protocol.startsWith('http') && !!navigator.serviceWorker; let reg = null, neuDa = false; const hear = [];
+  const FASSUNG = '24.12.2026, 18:27', web = location.protocol.startsWith('http') && !!navigator.serviceWorker; let reg = null, neuDa = false; const hear = [];
   if (web) {
     let had = !!navigator.serviceWorker.controller; navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { neuDa = true; hear.forEach(f => f()); } had = true; });
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => { reg = r; }).catch(e => console.warn('Offline', e));
@@ -175,5 +178,5 @@ window.Solo = (() => {
     const d = document.createElement('dialog'); d.className = 'home'; d.innerHTML = `<div class="hd"><h2>Als App ablegen</h2></div><div class="d"><img src="icon-180.png" alt="" width="84" height="84"><p>Leg den Kartensammler auf deinen Home-Bildschirm. Dann startet er im Vollbild und ohne Browser.</p><ol><li>Tippe in Safari auf <b>Teilen</b>. Fehlt das Zeichen, tippe zuerst auf die drei Punkte.</li><li>Wähle <b>Zum Home-Bildschirm</b>.</li><li>Lass <b>Als Web-App öffnen</b> an und tippe auf <b>Hinzufügen</b>.</li></ol><p class="soft">Trag deine Karten erst dort ein. Safari und die App auf dem Home-Bildschirm speichern getrennt.</p><button class="btn">Nur ansehen</button></div>`;
     d.querySelector('button').onclick = () => d.remove(); document.body.append(d); d.showModal(); d.querySelector('button').blur();
   }
-  return { tables, texts, idOf, img, photo, backup, restore, update, due, scan, warm, keep, kept, decks, newDecks, deckCards, power, fassung: FASSUNG, web, checkApp, onUpdate: f => { hear.push(f); if (neuDa) f(); }, updated: () => neuDa, stand: s => [neu.stand, s].sort().pop() };
+  return { tables, texts, idOf, img, photo, backup, restore, update, due, scan, warm, keep, kept, decks, newDecks, deckCards, power, german, fassung: FASSUNG, web, checkApp, onUpdate: f => { hear.push(f); if (neuDa) f(); }, updated: () => neuDa, stand: s => [neu.stand, s].sort().pop() };
 })();
